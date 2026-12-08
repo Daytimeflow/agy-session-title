@@ -1,0 +1,868 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { createAgyAdapter, readUserMessages } from '../src/core/agy-adapter.mjs';
+import { createStore } from '../src/core/store.mjs';
+import { createTitleService } from '../src/core/title-service.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+async function fixture(t, context = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-integration-'));
+  const local = join(dir, 'local');
+  const stateDir = join(dir, 'state');
+  const rows = new Map([
+    ['session-a', { id: 'session-a', state: { summary: 'Original cache title' }, annotations: { pinned: true, tags: ['work'] } }],
+    ['session-b', { id: 'session-b', state: { summary: 'Original docs title' }, annotations: {} }],
+  ]);
+  const updates = [];
+  const proxy = createServer(async (req, res) => {
+    const send = (status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (req.method === 'GET' && context.listModels) return context.listModels(req, res, send);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (req.url === '/v1/chat/completions') {
+      context.modelRequests?.push(body);
+      context.modelHeaders?.push(req.headers);
+      if (context.modelDelay) await delay(context.modelDelay(body));
+      if (context.modelStatus) return send(context.modelStatus, { error: 'private upstream details' });
+      return send(200, { choices: [{ message: { content: context.model?.(body) } }] });
+    }
+    const expectedRoute = context.legacyRoute ? 'jetski.product.v1' : 'product.v1';
+    if (!req.url.startsWith(`/${expectedRoute}.ConversationService/`)) {
+      return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Host fallback</title>');
+    }
+    if (req.headers['x-antigravity-csrf-token'] !== 'mock-token'
+      || req.headers['connect-protocol-version'] !== '1'
+      || req.headers['content-type'] !== 'application/json') return send(403, {});
+    const method = req.url.split('/').at(-1);
+    const row = rows.get(body.conversationId);
+    if (method === 'ListConversations') return send(200, { conversations: [...rows.values()].slice(0, body.pageSize) });
+    if (!row) return send(404, {});
+    if (method === 'GetConversation') return send(200, row);
+    if (method === 'UpdateConversation') {
+      await context.beforeUpdate?.(body);
+      if (context.reject?.(body)) return send(502, {});
+      updates.push(body);
+      row.annotations = body.annotations;
+      if (context.loseResponse?.(body)) return req.socket.destroy();
+      return send(200, row);
+    }
+    return send(404, {});
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => proxy.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
+  const env = {
+    ANTIGRAVITY_LS_ADDRESS: `http://127.0.0.1:${proxy.address().port}`,
+    ANTIGRAVITY_CSRF_TOKEN: 'mock-token',
+    ANTIGRAVITY_CONVERSATION_ID: 'session-a',
+    AGY_SESSION_TITLE_LOCAL_ROOT: local,
+  };
+  const store = createStore(stateDir, env);
+  const adapter = createAgyAdapter({ store, env, localRoot: local });
+  const service = createTitleService({ store, adapter, env });
+  async function transcript(id, messages) {
+    const file = adapter.transcriptFor(id);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, messages.map(content => ({ type: 'USER_INPUT', source: 'USER', content })).map(JSON.stringify).join('\n') + '\n');
+    return file;
+  }
+  await transcript('session-a', ['Fix the cache invalidation']);
+  await transcript('session-b', ['Write an API pagination guide', 'Add an example of cursor pagination']);
+  return { dir, stateDir, rows, updates, env, store, service, adapter, transcript };
+}
+
+test('bundled MCP stdio launcher exposes panel resources and performs a locked, recoverable batch', async t => {
+  const f = await fixture(t);
+  const launch = new StdioClientTransport({
+    command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+    env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe',
+  });
+  const client = new Client({ name: 'session-title-test', version: '0.1.0' });
+  t.after(() => client.close());
+  await client.connect(launch);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 13);
+  const open = tools.find(tool => tool.name === 'open_session_title_panel');
+  assert.deepEqual(open._meta['com.google.antigravity/ui'].entrypoints.map(entry => entry.type), ['aux_pane', 'global']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_apply_retitles')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_restore_previous_title')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_test_provider')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_refresh_models')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_fetch_provider_models')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'set_session_title')._meta.ui.visibility, ['model', 'app']);
+  const uri = open._meta.ui.resourceUri;
+  const asset = (await client.readResource({ uri })).contents[0];
+  assert.equal(asset.mimeType, 'text/html;profile=mcp-app');
+  assert.ok(Buffer.byteLength(asset.text) < 10 * 1024 ** 2);
+  assert.match(asset.text, /default-src 'none'/);
+
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  assert.equal((await call('open_session_title_panel')).structuredContent.opened, true);
+  assert.equal((await call('get_title_status')).structuredContent.ls.connected, true);
+  const set = await call('set_session_title', { type: 'fix', theme: 'Cache invalidation' });
+  assert.deepEqual(set.structuredContent, {
+    updated: true, conversationId: 'session-a', title: '🐛 Fix｜Cache invalidation', source: 'llm', locked: false,
+  });
+  assert.deepEqual(f.updates[0].annotations, { pinned: true, tags: ['work'], title: '🐛 Fix｜Cache invalidation' });
+
+  f.rows.get('session-a').annotations.title = 'My hand-written title';
+  assert.equal((await call('get_title_status')).structuredContent.locked, true);
+  assert.equal((await call('set_session_title', { type: 'fix', theme: 'Cache TTL', force: true })).structuredContent.reason, 'LOCKED');
+  assert.equal((await call('app_toggle_lock', { conversationId: 'session-a', locked: false })).structuredContent.locked, false);
+  assert.equal((await call('get_title_status')).structuredContent.locked, false);
+  await call('app_toggle_lock', { conversationId: 'session-a', locked: true });
+
+  assert.equal(f.store.getSettings().dynamicHistoryRetitle, false);
+  const preview = (await call('app_preview_history')).structuredContent;
+  assert.equal(preview.items.length, 1);
+  assert.equal(preview.items[0].source, 'heuristic');
+  assert.equal(preview.items[0].conversationId, 'session-b');
+  assert.deepEqual(preview.candidateIds, ['session-b']);
+  const byId = (await call('app_preview_history', { conversationIds: ['session-b'], offset: 45, limit: 1 })).structuredContent;
+  assert.deepEqual(byId.items.map(row => row.conversationId), ['session-b']);
+  assert.match(preview.items[0].suggestedTitle, /^📝 Docs｜/);
+  const page = (await call('app_preview_history', { offset: 1, limit: 1 })).structuredContent;
+  assert.equal(page.offset, 1);
+  assert.equal(page.limit, 1);
+  assert.equal(page.totalCandidates, 1);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.items.length, 0);
+  const proposed = { conversationId: 'session-b', title: '📝 Docs｜Cursor pagination', expectedTitle: 'Original docs title' };
+  const apply = (await call('app_apply_retitles', { items: [proposed] })).structuredContent;
+  assert.equal(apply.results[0].updated, true);
+  assert.equal(f.store.getState().backups[0].items[0].previousTitle, 'Original docs title');
+  assert.equal(f.rows.get('session-b').annotations.title, proposed.title);
+  const undo = (await call('app_rollback_batch')).structuredContent;
+  assert.equal(undo.results[0].title, 'Original docs title');
+  assert.equal(f.rows.get('session-b').annotations.title, '');
+  assert.equal(f.store.getState().conversations['session-b'], undefined);
+  assert.equal((await call('app_get_dashboard')).structuredContent.lastBatch, null);
+  await call('app_apply_retitles', { items: [proposed] });
+  const singleUndo = await call('app_restore_previous_title', { conversationId: 'session-b', expectedTitle: proposed.title });
+  assert.deepEqual(singleUndo.structuredContent, {
+    restored: true, conversationId: 'session-b', title: 'Original docs title', previousTitle: null,
+  });
+  assert.equal(f.rows.get('session-b').annotations.title, '');
+});
+
+test('dashboard skips model probing and app refresh probes the local CLI each time', async t => {
+  const f = await fixture(t);
+  const bin = join(f.dir, 'bin');
+  await mkdir(bin);
+  const log = join(f.dir, 'probes');
+  await writeFile(join(bin, 'agy'), '#!/bin/sh\nprintf "probe\\n" >> "$PROBE_LOG"\nprintf "local-model\\tLocal Model\\n"\n', { mode: 0o755 });
+  const client = new Client({ name: 'model-refresh-test', version: '0.1.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'dist/server.mjs'), `--data-dir=${f.stateDir}`],
+    env: { ...f.env, PATH: `${bin}:${process.env.PATH}`, HOME: f.dir, PROBE_LOG: log }, stderr: 'pipe' });
+  t.after(() => client.close());
+  await client.connect(transport);
+  const call = name => client.callTool({ name, arguments: {} });
+  const dashboard = (await call('app_get_dashboard')).structuredContent;
+  assert.deepEqual(dashboard.providerCatalog.providers['agy-cli'].models.map(item => item.id), ['', 'flash_lite', 'flash', 'pro']);
+  await assert.rejects(readFile(log), { code: 'ENOENT' });
+  const refresh = (await call('app_refresh_models')).structuredContent;
+  assert.ok(refresh.providerCatalog.providers['agy-cli'].models.some(item => item.id === 'local-model'));
+  assert.ok(refresh.providerCatalog.providers['agy-cli'].models.some(item => item.id === 'flash_lite'));
+  await call('app_refresh_models');
+  assert.equal(await readFile(log, 'utf8'), 'probe\nprobe\n');
+});
+
+test('model selection UI uses aligned fields and one action row', async () => {
+  const template = await readFile(join(root, 'ui/template.html'), 'utf8');
+  const styles = await readFile(join(root, 'ui/src/styles.css'), 'utf8');
+  assert.doesNotMatch(template, /<details|模型与档位选择已就绪/);
+  assert.match(template, /命名设置[^]*整理历史会话/);
+  assert.match(template, /class="provider-core"[\s\S]*name="kind"[\s\S]*name="modelChoice"[\s\S]*name="effort"/);
+  assert.match(template, /class="actions provider-actions"[^]*id="test-provider"[^]*id="refresh-models"[^]*id="clear-key"/);
+  assert.doesNotMatch(template.match(/class="provider-core"[^]*?<\/div>/)[0], /<small/);
+  assert.match(styles, /@container \(width < 540px\)/);
+});
+
+test('MCP model test uses unsaved configuration and credentials, reports errors, and never exposes keys', async t => {
+  const modelRequests = [], modelHeaders = [];
+  const f = await fixture(t, { modelRequests, modelHeaders, model: () => 'fix|登录缓存超时' });
+  const client = new Client({ name: 'provider-test', version: '0.1.0' });
+  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+    env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe' });
+  t.after(() => client.close());
+  await client.connect(transport);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const provider = { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock', effort: 'high' };
+  const tested = await call('app_test_provider', { provider, apiKey: 'temporary-secret' });
+  assert.equal(modelRequests[0].reasoning_effort, 'high');
+  const defaultEffort = await call('app_test_provider', { provider: { ...provider, effort: '' }, apiKey: 'temporary-secret' });
+  assert.equal(defaultEffort.structuredContent.ok, true);
+  assert.equal(Object.hasOwn(modelRequests[1], 'reasoning_effort'), false);
+  assert.equal(tested.structuredContent.ok, true);
+  assert.match(tested.structuredContent.title, /登录缓存超时/);
+  assert.equal(modelHeaders[0].authorization, 'Bearer temporary-secret');
+  assert.equal(f.store.getSettings().backgroundProvider, null);
+  assert.deepEqual(f.store.getState().conversations, {});
+  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: 'saved-secret' });
+  assert.equal(saved.structuredContent.hasApiKey, true);
+  assert.equal(f.store.getApiKey(provider), 'saved-secret');
+  assert.equal((await stat(join(f.stateDir, 'secrets.json'))).mode & 0o777, 0o600);
+  const cleared = await call('app_update_settings', { settings: {}, apiKey: '' });
+  assert.equal(cleared.structuredContent.hasApiKey, false);
+  const invalid = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://example.com/v1' }, apiKey: 'temporary-secret' });
+  assert.equal(invalid.structuredContent.ok, false);
+  assert.equal(invalid.structuredContent.code, 'INVALID_SETTINGS');
+  const unreachable = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://127.0.0.1:1/v1' }, apiKey: 'temporary-secret' });
+  assert.equal(unreachable.structuredContent.ok, false);
+  assert.equal(unreachable.structuredContent.code, 'PROVIDER_FAILED');
+  for (const response of [tested, saved, cleared, invalid, unreachable]) {
+    assert.doesNotMatch(JSON.stringify(response), /temporary-secret|saved-secret/);
+  }
+});
+
+test('model test reports provider HTTP errors without exposing upstream content', async t => {
+  const f = await fixture(t, { modelStatus: 401 });
+  const response = await f.service.testProvider({ provider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' }, apiKey: 'private-key' });
+  assert.deepEqual({ ok: response.ok, code: response.code }, { ok: false, code: 'PROVIDER_HTTP_ERROR' });
+  assert.doesNotMatch(JSON.stringify(response), /private-key|private upstream/);
+});
+
+test('MCP fetches models with draft and stored keys without exposing credentials or following redirects', async t => {
+  const received = [];
+  const f = await fixture(t, { listModels(req, res, send) {
+    received.push({ url: req.url, key: req.headers['x-api-key'], version: req.headers['anthropic-version'] });
+    if (req.url.startsWith('/redirect/')) return res.writeHead(302, { Location: '/should-not-be-called' }).end();
+    if (req.url !== '/anthropic/v1/models?limit=1000') return send(404, { error: req.headers['x-api-key'] });
+    return send(200, { data: [{ id: 'claude-fixture', display_name: 'Claude' }, { id: req.headers['x-api-key'] }] });
+  } });
+  const client = new Client({ name: 'api-model-list-test', version: '0.1.0' });
+  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+    env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe' });
+  let stderr = '';
+  transport.stderr.on('data', chunk => { stderr += chunk; });
+  t.after(() => client.close());
+  await client.connect(transport);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const origin = f.env.ANTIGRAVITY_LS_ADDRESS;
+  const provider = { kind: 'anthropic-messages', baseUrl: origin + '/anthropic/v1/messages' };
+  const list = args => call('app_fetch_provider_models', { provider, ...args });
+  const draft = await list({ apiKey: 'draft-private-key' });
+  assert.deepEqual(draft.structuredContent.models, [{ id: 'claude-fixture', label: 'Claude' }]);
+  assert.equal(f.store.getSettings().backgroundProvider, null);
+  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: 'stored-private-key' });
+  const persisted = await list({});
+  assert.deepEqual(persisted.structuredContent.models, draft.structuredContent.models);
+  const other = await list({ provider: { ...provider, baseUrl: origin + '/other' } });
+  const redirect = await list({ provider: { ...provider, baseUrl: origin + '/redirect' }, apiKey: 'draft-private-key' });
+  const invalidKey = await list({ apiKey: 'draft-private-key\n' });
+  const invalidUrl = await list({ provider: { ...provider, baseUrl: origin + '?key=draft-private-key' } });
+  assert.equal(other.structuredContent.code, 'PROVIDER_HTTP_ERROR');
+  assert.equal(redirect.structuredContent.code, 'PROVIDER_FAILED');
+  assert.equal(invalidKey.structuredContent.code, 'INVALID_API_KEY');
+  assert.equal(invalidUrl.structuredContent.code, 'INVALID_SETTINGS');
+  assert.deepEqual(received, [
+    { url: '/anthropic/v1/models?limit=1000', key: 'draft-private-key', version: '2023-06-01' },
+    { url: '/anthropic/v1/models?limit=1000', key: 'stored-private-key', version: '2023-06-01' },
+    { url: '/other/v1/models?limit=1000', key: undefined, version: '2023-06-01' },
+    { url: '/redirect/v1/models?limit=1000', key: 'draft-private-key', version: '2023-06-01' },
+  ]);
+  assert.doesNotMatch(JSON.stringify([draft, saved, persisted, other, redirect, invalidKey, invalidUrl, stderr]), /draft-private-key|stored-private-key/);
+});
+
+test('missing credentials report LS_ENV_MISSING, read offline history, and bridge to a legacy route', async t => {
+  const f = await fixture(t, { legacyRoute: true });
+  const local = f.env.AGY_SESSION_TITLE_LOCAL_ROOT;
+  const db = new DatabaseSync(join(local, 'conversation_summaries.db'));
+  db.exec(`CREATE TABLE conversation_summaries
+    (conversation_id TEXT, title TEXT, last_modified_time TEXT, parent_conversation_id TEXT, source TEXT);
+    INSERT INTO conversation_summaries VALUES ('session-a','SQLite title','2026-01-03','','');
+    INSERT INTO conversation_summaries VALUES ('session-archived','Archived title','2026-01-02','','');
+    INSERT INTO conversation_summaries VALUES ('session-child','Child title','2026-01-02','session-a','');
+    INSERT INTO conversation_summaries VALUES ('session-cli','CLI title','2026-01-01','','CORTEX_TRAJECTORY_SOURCE_CLI');`);
+  db.close();
+  await mkdir(join(local, 'annotations'));
+  await writeFile(join(local, 'annotations', 'session-a.pbtxt'), 'title: "Offline annotated title"\n');
+  await writeFile(join(local, 'annotations', 'session-archived.pbtxt'), 'title:"Archived title"  archived:true  last_user_view_time:{seconds:1}\n');
+  const env = { ANTIGRAVITY_CONVERSATION_ID: 'session-a' };
+  const adapter = createAgyAdapter({ store: f.store, env, localRoot: local });
+  const localList = await adapter.localConversations(50);
+  assert.deepEqual(localList.map(row => row.conversationId), ['session-a']);
+  const status = await createTitleService({ store: f.store, adapter, env }).getTitleStatus();
+  assert.equal(status.ls.code, 'LS_ENV_MISSING');
+  assert.equal(status.title, 'Offline annotated title');
+  await assert.rejects(adapter.getConversation('session-a'), { code: 'LS_ENV_MISSING' });
+  assert.equal((await f.adapter.cacheBridge()).connected, true);
+  assert.equal((await stat(join(f.stateDir, 'ls_bridge.json'))).mode & 0o777, 0o600);
+  assert.equal((await adapter.getConversation('session-a')).title, 'Original cache title');
+});
+
+test('cached bridge lasts twelve hours and failed cached credentials are removed without deleting newer credentials', async t => {
+  const f = await fixture(t);
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() - 11 * 60 * 60_000 };
+  await f.store.saveBridge(bridge);
+  const adapter = createAgyAdapter({ store: f.store, env: {}, localRoot: f.env.AGY_SESSION_TITLE_LOCAL_ROOT });
+  assert.equal((await adapter.listConversations(1)).length, 1);
+  await f.store.saveBridge({ ...bridge, checkedAt: Date.now() - 12 * 60 * 60_000 });
+  await assert.rejects(adapter.listConversations(1), { code: 'LS_ENV_MISSING' });
+  assert.equal(f.store.readBridge(), undefined);
+  for (const [fetchImpl, code] of [
+    [async () => new Response('{}', { status: 401 }), 'LS_AUTH_FAILED'],
+    [async () => { throw new Error('unreachable'); }, 'LS_UNREACHABLE'],
+  ]) {
+    await f.store.saveBridge({ ...bridge, checkedAt: Date.now() });
+    const failing = createAgyAdapter({ store: f.store, env: {}, fetchImpl });
+    await assert.rejects(failing.listConversations(1), { code });
+    assert.equal(f.store.readBridge(), undefined);
+  }
+  await f.store.saveBridge(bridge);
+  const fresh = { ...bridge, token: 'new-token', checkedAt: Date.now() };
+  const racing = createAgyAdapter({ store: f.store, env: {}, fetchImpl: async () => {
+    await f.store.saveBridge(fresh);
+    return new Response('{}', { status: 401 });
+  } });
+  await assert.rejects(racing.listConversations(1), { code: 'LS_AUTH_FAILED' });
+  assert.deepEqual(f.store.readBridge(), fresh);
+  const environmental = createAgyAdapter({ store: f.store, env: f.env, fetchImpl: async () => new Response('{}', { status: 401 }) });
+  await assert.rejects(environmental.listConversations(1), { code: 'LS_AUTH_FAILED' });
+  assert.deepEqual(f.store.readBridge(), fresh);
+});
+
+test('partial apply failures and later host edits are preserved during rollback', async t => {
+  const f = await fixture(t, { reject: input => input.conversationId === 'session-b' });
+  await f.store.updateSettings({ dynamicHistoryRetitle: true });
+  const result = await f.service.applyRetitles({ items: [
+    { conversationId: 'session-a', title: '🐛 Fix｜Cache expiry', expectedTitle: 'Original cache title' },
+    { conversationId: 'session-b', title: '📝 Docs｜Cursor pagination' },
+  ] });
+  assert.equal(result.results[0].updated, true);
+  assert.equal(result.results[1].code, 'LS_HTTP_ERROR');
+  f.rows.get('session-a').annotations.title = 'A later edit';
+  const undo = await f.service.rollbackBatch();
+  assert.equal(undo.results[0].code, 'TITLE_CHANGED');
+  assert.equal(undo.results[1].restored, true);
+  assert.equal(f.rows.get('session-a').annotations.title, 'A later edit');
+});
+
+test('a write with a lost HTTP response can be undone from the prepared snapshot', async t => {
+  const f = await fixture(t, { loseResponse: input => input.annotations.title === '🐛 Fix｜Cache expiry' });
+  await f.store.updateSettings({ dynamicHistoryRetitle: true });
+  const result = await f.service.applyRetitles({ items: [{ conversationId: 'session-a', title: '🐛 Fix｜Cache expiry' }] });
+  assert.equal(result.results[0].code, 'LS_UNREACHABLE');
+  assert.equal(f.store.getState().backups[0].items[0].status, 'pending');
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Cache expiry');
+  const undo = await f.service.rollbackBatch();
+  assert.equal(undo.results[0].restored, true);
+  assert.equal(f.rows.get('session-a').annotations.pinned, true);
+  assert.equal(f.rows.get('session-a').annotations.title, '');
+});
+
+test('batch apply and rollback leave settings and other title writes available during network waits', { timeout: 8000 }, async t => {
+  let entered = Promise.withResolvers();
+  let release = Promise.withResolvers();
+  const f = await fixture(t, { beforeUpdate: async body => {
+    if (body.conversationId === 'session-a') {
+      entered.resolve();
+      await release.promise;
+    }
+  } });
+  t.after(() => release.resolve());
+  const apply = f.service.applyRetitles({ items: [{ conversationId: 'session-a', title: '🐛 Fix｜Cache expiry' }] });
+  await entered.promise;
+  try {
+    assert.equal(f.store.getState().backups[0].items[0].status, 'pending');
+    assert.equal((await f.store.updateSettings({ maxBytes: 75 })).maxBytes, 75);
+    assert.equal((await f.service.setSessionTitle({ conversationId: 'session-b', type: 'docs', theme: 'Cursor guide', force: true })).updated, true);
+  } finally { release.resolve(); }
+  assert.equal((await apply).results[0].updated, true);
+  assert.equal(f.store.getState().conversations['session-b'].generatedTitle, '📝 Docs｜Cursor guide');
+  entered = Promise.withResolvers();
+  release = Promise.withResolvers();
+  const rollback = f.service.rollbackBatch();
+  await entered.promise;
+  try {
+    assert.equal(f.store.getState().backups[0].items[0].restoring, true);
+    assert.equal((await f.store.updateSettings({ maxBytes: 70 })).maxBytes, 70);
+    assert.equal((await f.service.toggleLock({ conversationId: 'session-b', locked: false })).locked, false);
+  } finally { release.resolve(); }
+  assert.equal((await rollback).results[0].restored, true);
+  assert.equal(f.store.getState().conversations['session-b'].lockedByUser, false);
+});
+
+test('background retries missing and stale transcripts and normalizes split input for historical retitles', async t => {
+  const models = ['fix|Pagination defaults', 'docs|Cursor migration'];
+  const f = await fixture(t, { model: () => models.shift() });
+  await f.store.updateSettings({
+    mode: 'background', dynamicHistoryRetitle: true, dynamicRetitle: false,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' },
+  });
+  const transcriptPath = f.adapter.transcriptFor('session-b');
+  await rm(transcriptPath);
+  const first = f.service.runBackground({
+    conversationId: 'session-b', transcriptPath,
+    lastUserInput: '<USER_REQUEST>Fix  pagination\r\ndefaults</USER_REQUEST><ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+  });
+  await delay(80);
+  const messages = ['Fix the old pagination', [{ type: 'text', text: 'Fix pagination' }, { type: 'input_text', text: 'defaults' }]];
+  await f.transcript('session-b', messages);
+  assert.equal((await first).title, '🐛 Fix｜Pagination defaults');
+  assert.equal(f.store.getState().conversations['session-b'].historical, true);
+  const second = f.service.runBackground({ conversationId: 'session-b', transcriptPath, lastUserInput: 'Document cursor migration' });
+  await delay(340);
+  await f.transcript('session-b', [...messages, 'Document cursor migration']);
+  assert.equal((await second).title, '📝 Docs｜Cursor migration');
+  const row = f.rows.get('session-b');
+  row.annotations.title = row.state.summary;
+  assert.equal((await f.service.getTitleStatus({ conversationId: 'session-b' })).locked, true);
+});
+
+test('background gives up with distinct results after bounded transcript retries', async t => {
+  const f = await fixture(t);
+  await f.store.updateSettings({ mode: 'background' });
+  const started = performance.now();
+  const [missing, stale] = await Promise.all([
+    f.service.runBackground({ conversationId: 'session-a', transcriptPath: join(f.dir, 'missing.jsonl') }),
+    f.service.runBackground({ conversationId: 'session-a', lastUserInput: 'Pending write' }),
+  ]);
+  assert.deepEqual([missing.reason, stale.reason], ['TRANSCRIPT_UNAVAILABLE', 'STALE_TRANSCRIPT']);
+  assert.ok(performance.now() - started >= 1700 && performance.now() - started < 2000);
+  assert.equal(f.updates.length, 0);
+});
+
+test('background skips /compact before reading the transcript or changing a historical title', async t => {
+  const f = await fixture(t);
+  await f.store.updateSettings({ mode: 'background', dynamicHistoryRetitle: true });
+  const title = 'PC 3-Loop Hub v7.0 全量架构升级';
+  f.rows.get('session-b').state.summary = title;
+  const result = await f.service.runBackground({
+    conversationId: 'session-b', transcriptPath: join(f.dir, 'missing.jsonl'),
+    lastUserInput: '<USER_REQUEST>\n/compact \n</USER_REQUEST><ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+  });
+  assert.equal(result.updated, false);
+  assert.equal(result.reason, 'CONTROL_COMMAND');
+  assert.deepEqual(f.updates, []);
+  assert.equal((await f.adapter.getConversation('session-b')).title, title);
+});
+
+test('background mode uses model for first and material changes, keeps an accurate title, and deduplicates completed turns', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, {
+    modelRequests,
+    model: body => {
+      const prompt = body.messages[1].content;
+      if (prompt.includes('Add a deployment checklist')) return 'release|Deployment checklist';
+      if (prompt.includes('Thanks')) return '🐛 Fix｜Cache eviction';
+      return 'fix|Cache eviction';
+    },
+  });
+  const baseUrl = `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`;
+  await f.store.updateSettings({ mode: 'background', dynamicRetitle: true, backgroundProvider: { kind: 'openai-compatible', baseUrl, model: 'mock' } });
+  let messages = ['Fix the cache invalidation'];
+  const transcriptPath = await f.transcript('session-a', messages);
+  const invoke = () => f.service.runBackground({ conversationId: 'session-a', transcriptPath, lastUserInput: messages.at(-1) });
+  assert.equal((await invoke()).source, 'llm');
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Cache eviction');
+  messages.push('Thanks');
+  await f.transcript('session-a', messages);
+  assert.equal((await invoke()).reason, 'UNCHANGED');
+  assert.equal((await invoke()).reason, 'ALREADY_EVALUATED');
+  messages.push('Add a deployment checklist');
+  await f.transcript('session-a', messages);
+  assert.equal((await invoke()).title, '🚀 Release｜Deployment checklist');
+  assert.equal(modelRequests.length, 3);
+  assert.match(modelRequests[1].messages[0].content, /exactly unchanged/);
+  assert.equal(f.store.getState().conversations['session-a'].lastEvaluatedTurn, 3);
+
+  const conversationId = 'session-a';
+  const firstTitle = '🐛 Fix｜Cache eviction';
+  const currentTitle = '🚀 Release｜Deployment checklist';
+  const nativeTitle = 'Original cache title';
+  const previousTitle = async () => (await f.service.dashboard()).conversations.find(row => row.conversationId === conversationId).previousTitle;
+  const restore = expectedTitle => f.service.restorePreviousTitle({ conversationId, expectedTitle });
+  assert.equal(await previousTitle(), firstTitle);
+  const preview = await f.service.previewHistory({ filter: 'all' });
+  assert.equal(preview.items.find(row => row.conversationId === conversationId).previousTitle, firstTitle);
+  await assert.rejects(restore(firstTitle), { code: 'TITLE_CHANGED' });
+  await f.service.toggleLock({ conversationId, locked: true });
+  await assert.rejects(restore(currentTitle), { code: 'LOCKED' });
+  assert.equal(f.updates.length, 2);
+  await f.service.toggleLock({ conversationId, locked: false });
+
+  assert.deepEqual(await restore(currentTitle), { restored: true, conversationId, title: firstTitle, previousTitle: nativeTitle });
+  assert.equal(await previousTitle(), nativeTitle);
+  assert.equal((await invoke()).reason, 'ALREADY_EVALUATED');
+  assert.deepEqual(await restore(firstTitle), { restored: true, conversationId, title: nativeTitle, previousTitle: null });
+  assert.equal(await previousTitle(), null);
+  assert.deepEqual(f.rows.get(conversationId).annotations, { pinned: true, tags: ['work'], title: '' });
+  await assert.rejects(restore(nativeTitle), { code: 'NO_PREVIOUS_TITLE' });
+  await f.store.updateSettings({ dynamicHistoryRetitle: true });
+  assert.equal((await invoke()).reason, 'ALREADY_EVALUATED');
+  assert.equal(modelRequests.length, 3);
+});
+
+test('legacy automatic history restores only once and manual writes keep the last five titles', async t => {
+  const f = await fixture(t);
+  const conversationId = 'session-a';
+  const rename = theme => f.service.setSessionTitle({ conversationId, type: 'fix', theme, force: true });
+  const unlock = () => f.service.toggleLock({ conversationId, locked: false });
+  const previousTitle = async () => (await f.service.dashboard()).conversations.find(row => row.conversationId === conversationId).previousTitle;
+  const row = f.rows.get(conversationId);
+  const oldTitle = '🐛 Fix｜Cache routing';
+  assert.equal(await previousTitle(), null);
+  await unlock();
+  assert.equal(await previousTitle(), null);
+  const state = f.store.getState();
+  state.conversations[conversationId] = { source: 'llm', generatedTitle: oldTitle, originalTitle: row.state.summary };
+  f.store.saveState(state);
+  row.annotations.title = oldTitle;
+  assert.equal(await previousTitle(), row.state.summary);
+  await f.service.restorePreviousTitle({ conversationId, expectedTitle: oldTitle });
+  assert.equal(await previousTitle(), null);
+
+  const titles = [];
+  for (const theme of ['Cache routing', 'Cache expiry', 'Cache serialization', 'Cache migration', 'Cache metrics', 'Cache alerts']) {
+    const result = await rename(theme);
+    assert.equal(result.updated, true);
+    titles.push(result.title);
+    await unlock();
+  }
+  assert.deepEqual(f.store.getState().conversations[conversationId].previousTitles.map(item => item.title), titles.slice(0, 5));
+  while (titles.length > 1) {
+    const result = await f.service.restorePreviousTitle({ conversationId, expectedTitle: titles.pop() });
+    assert.equal(result.title, titles.at(-1));
+  }
+  assert.equal(await previousTitle(), null);
+});
+
+test('dynamic retitles keep Chinese labels across short English follow-ups', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, {
+    modelRequests,
+    model: body => body.messages[1].content.includes('PR #12') ? 'Fix｜登录回调与流水线' : 'Fix｜登录回调',
+  });
+  await f.store.updateSettings({
+    mode: 'background', dynamicRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' },
+  });
+  const messages = ['修复登录回调', ...Array.from({ length: 8 }, (_, index) => `检查回调日志 ${index + 1}`)];
+  await f.transcript('session-a', messages.slice(0, 1));
+  const invoke = lastUserInput => f.service.runBackground({ conversationId: 'session-a', lastUserInput });
+  assert.equal((await invoke(messages[0])).title, '🐛 修复｜登录回调');
+
+  messages.push('retry CI');
+  await f.transcript('session-a', messages);
+  assert.equal((await invoke('retry CI')).reason, 'UNCHANGED');
+  assert.equal(f.updates.length, 1);
+  assert.match(modelRequests[1].messages[0].content, /^为编程助手会话生成标题/);
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 修复｜登录回调');
+
+  messages.push('PR #12');
+  await f.transcript('session-a', messages);
+  assert.equal((await invoke('PR #12')).title, '🐛 修复｜登录回调与流水线');
+
+  const changed = await f.service.setSessionTitle({ conversationId: 'session-a', type: 'design', theme: '登录恢复流程' }, { mode: 'background' });
+  assert.equal(changed.title, '🎨 设计｜登录恢复流程');
+});
+
+test('unconfigured background first-title fallback reports heuristic and diagnostics', async t => {
+  const f = await fixture(t);
+  await f.store.updateSettings({ mode: 'background' });
+  const result = await f.service.runBackground({ conversationId: 'session-a' });
+  assert.equal(result.source, 'heuristic');
+  assert.equal(result.providerError, 'PROVIDER_UNCONFIGURED');
+  assert.equal(result.updated, true);
+  assert.equal(JSON.parse(await readFile(join(f.stateDir, 'state.json'), 'utf8')).conversations['session-a'].source, 'heuristic');
+});
+
+test('bundled CLI diagnoses and manually renames within an explicit plugin data directory', async t => {
+  const f = await fixture(t);
+  const cli = join(root, 'bin/agy-title-cli.mjs');
+  const execute = async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
+    [cli, '--data-dir', f.stateDir, ...args], { env: { ...process.env, ...f.env } })).stdout);
+  assert.equal((await execute('--status')).ls.connected, true);
+  assert.equal((await execute('--set-settings', '{"dynamicHistoryRetitle":true}')).dynamicHistoryRetitle, true);
+  const renamed = await execute('--set', '--type', 'fix', '--theme', 'Cache refresh', '--force');
+  assert.deepEqual(renamed, { updated: true, conversationId: 'session-a', title: '🐛 Fix｜Cache refresh',
+    source: 'manual', locked: true });
+  assert.equal((await execute('--status')).locked, true);
+});
+
+test('registered Stop hook dispatches the bundled worker against the mock language server', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  await f.store.updateSettings({ mode: 'background' });
+  const manifest = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'));
+  const command = manifest['Session Title'].Stop[0].command;
+  const { spawn } = await import('node:child_process');
+  const child = spawn('/bin/bash', ['-c', command], {
+    cwd: root,
+    env: { ...process.env, ...f.env, PLUGIN_ROOT: root, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_HOOK: '' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stdin.end(JSON.stringify({ conversationId: 'session-a', transcriptPath: f.adapter.transcriptFor('session-a'), fullyIdle: true }));
+  const exit = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  assert.equal(exit, 0);
+  assert.equal(stdout, '{}\n');
+  for (let attempt = 0; attempt < 25 && !f.store.getWorkerStatus(); attempt += 1) await delay(70);
+  assert.equal(f.store.getWorkerStatus()?.source, 'heuristic');
+  assert.equal(f.store.getWorkerStatus()?.code, 'PROVIDER_UNCONFIGURED');
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜cache invalidation');
+});
+
+test('bundled worker accepts the legacy command-line input flag', async t => {
+  const f = await fixture(t);
+  await promisify(execFile)(process.execPath, [
+    join(root, 'dist/worker.mjs'), '--input', JSON.stringify({ conversationId: 'session-a' }),
+  ], { env: { ...f.env, PLUGIN_DATA: f.stateDir } });
+  assert.equal(f.store.getWorkerStatus().code, 'WRONG_MODE');
+});
+
+test('bundled worker recovers a failed first title on Turn 2 and retains the error in recent status', async t => {
+  const conversationId = 'session-a';
+  let rejectUpdate = true;
+  const f = await fixture(t, { reject: () => rejectUpdate, model: () => 'fix|Cache eviction' });
+  await f.store.updateSettings({
+    mode: 'background', dynamicRetitle: true, dynamicHistoryRetitle: false,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' },
+  });
+  const invoke = lastUserInput => promisify(execFile)(process.execPath, [
+    join(root, 'dist/worker.mjs'), '--input', JSON.stringify({ conversationId, lastUserInput }),
+  ], { env: { ...f.env, PLUGIN_DATA: f.stateDir } });
+  const messages = ['Fix the cache invalidation', 'Cover expiring keys as well'];
+  await assert.rejects(invoke(messages[0]), { code: 1 });
+  const pending = f.store.getState().conversations[conversationId];
+  assert.equal(pending.autoTitlePending, true);
+  assert.equal(pending.lastErrorCode, 'LS_HTTP_ERROR');
+  assert.equal(pending.historical, false);
+  const { recent, ...failure } = f.store.getWorkerStatus();
+  assert.equal(failure.conversationId, conversationId);
+  assert.equal(failure.code, 'LS_HTTP_ERROR');
+  assert.equal(failure.message, 'UpdateConversation returned HTTP 502.');
+  assert.deepEqual(recent, [failure]);
+
+  rejectUpdate = false;
+  await f.transcript(conversationId, messages);
+  await invoke(messages[1]);
+  assert.equal(f.rows.get(conversationId).annotations.title, '🐛 Fix｜Cache eviction');
+  const record = f.store.getState().conversations[conversationId];
+  assert.equal(record.historical, false);
+  assert.equal(record.lastEvaluatedTurn, 2);
+  assert.equal(record.autoTitlePending, undefined);
+  assert.equal(record.lastErrorCode, undefined);
+  const { recent: history, ...success } = f.store.getWorkerStatus();
+  assert.equal(success.code, 'UPDATED');
+  assert.equal(success.conversationId, conversationId);
+  assert.equal(success.updated, true);
+  assert.deepEqual(history, [success, failure]);
+});
+
+test('background titles a session first seen on Turn 2 since tracking but skips older history', async t => {
+  const f = await fixture(t, { model: () => 'fix|Cache eviction' });
+  await f.store.updateSettings({
+    mode: 'background', dynamicRetitle: true, dynamicHistoryRetitle: false,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' },
+  });
+  const trackingSince = '2026-11-02T00:00:00.000Z';
+  f.store.saveState({ ...f.store.getState(), trackingSince });
+  const invoke = async (conversationId, messages, firstCreatedAt) => {
+    const transcriptPath = f.adapter.transcriptFor(conversationId);
+    const rows = ['/status', ...messages].map((content, index) => ({
+      type: 'USER_INPUT', content, created_at: index === 1 ? firstCreatedAt : '2026-11-03T00:00:00.000Z',
+    }));
+    await writeFile(transcriptPath, rows.map(JSON.stringify).join('\n') + '\n');
+    return f.service.runBackground({ conversationId, transcriptPath, lastUserInput: messages.at(-1) });
+  };
+  const active = await invoke('session-a', ['Fix the cache invalidation', 'Cover expiring keys'], trackingSince);
+  assert.equal(active.updated, true);
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Cache eviction');
+  assert.equal(f.store.getState().conversations['session-a'].historical, false);
+  const older = await invoke('session-b', ['Write the pagination guide', 'Add a cursor example'], '2026-11-01T23:59:59.999Z');
+  assert.equal(older.reason, 'HISTORY_DISABLED');
+  assert.equal(f.rows.get('session-b').annotations.title, undefined);
+  assert.equal(f.store.getState().conversations['session-b'], undefined);
+  assert.equal(f.updates.length, 1);
+});
+
+test('ID-based history preview keeps snapshot order after list changes', async t => {
+  const f = await fixture(t, { model: () => 'fix|Pagination defaults' });
+  await f.store.updateSettings({
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' },
+  });
+  for (const id of ['session-c', 'session-d', 'session-e']) {
+    f.rows.set(id, { id, state: { summary: 'Fix pagination' }, annotations: {} });
+  }
+  const first = await f.service.previewHistory({ useModel: true, limit: 1 });
+  assert.deepEqual(first.candidateIds, ['session-a', 'session-b', 'session-c', 'session-d', 'session-e']);
+  f.rows.delete('session-b');
+  f.rows.set('session-new', { id: 'session-new', state: { summary: 'New session' }, annotations: {} });
+  f.rows.get('session-c').annotations.title = '🐛 Fix｜Pagination config';
+  const page = await f.service.previewHistory({
+    conversationIds: ['session-e', 'session-b', 'session-c', 'session-d'], filter: 'unformatted',
+    useModel: true, offset: 20, limit: 1,
+  });
+  assert.deepEqual(page.items.map(row => row.conversationId), ['session-e', 'session-c', 'session-d']);
+  assert.equal(page.items[1].formatted, true);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.candidateIds, undefined);
+});
+
+test('opening a disconnected panel tells the assistant how to establish a bridge', async t => {
+  const f = await fixture(t);
+  const client = new Client({ name: 'missing-bridge-test', version: '0.1.0' });
+  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+    env: { PLUGIN_ROOT: root, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT }, stderr: 'pipe' });
+  t.after(() => client.close());
+  await client.connect(transport);
+  const opened = await client.callTool({ name: 'open_session_title_panel', arguments: {} });
+  assert.match(opened.content[0].text, /LS_ENV_MISSING/);
+  assert.match(opened.content[0].text, /agy-title-cli\.mjs.*--cache-ls/);
+});
+
+test('model history preview pages all candidates without a twelve-row model cutoff', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests, model: () => 'docs|Pagination guide' });
+  for (let i = 0; i < 31; i++) {
+    const id = `model-${i}`;
+    f.rows.set(id, { id, state: { summary: `Old ${i}` }, annotations: {} });
+    await f.transcript(id, [`Write pagination guide number ${i}`]);
+  }
+  await f.store.updateSettings({ backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const all = [];
+  for (let offset = 0; offset < 33; offset += 8) {
+    const preview = await f.service.previewHistory({ useModel: true, offset });
+    assert.equal(preview.offset, offset);
+    assert.equal(preview.limit, 8);
+    assert.equal(preview.totalCandidates, 33);
+    assert.equal(preview.hasMore, offset + 8 < 33);
+    assert.equal(preview.modelFailureCount, 0);
+    assert.equal(preview.modelSuccessCount, preview.items.length);
+    all.push(...preview.items);
+  }
+  assert.equal(requests.length, 33);
+  assert.equal(all.length, 33);
+  assert.equal(new Set(all.map(item => item.conversationId)).size, 33);
+  assert.ok(all.every(item => item.source === 'llm'));
+  const local = await f.service.previewHistory({ offset: 30, limit: 2 });
+  assert.equal(local.items.length, 2);
+  assert.equal(local.totalCandidates, 33);
+  assert.equal(local.hasMore, true);
+  assert.equal((await f.service.previewHistory()).limit, 50);
+  await assert.rejects(f.service.previewHistory({ offset: -1 }), { code: 'INVALID_PAGINATION' });
+  await assert.rejects(f.service.previewHistory({ limit: 51 }), { code: 'INVALID_PAGINATION' });
+  assert.deepEqual(requests[0].messages.map(message => message.role), ['system', 'user']);
+});
+
+test('model preview uses an unformatted original title if the transcript is missing', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests, model: () => '修复｜旧会话标题生成' });
+  f.rows.set('missing', { id: 'missing', state: { summary: '帮我修复旧会话标题生成的问题' }, annotations: {} });
+  await f.store.updateSettings({ backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const preview = await f.service.previewHistory({ useModel: true });
+  const row = preview.items.find(item => item.conversationId === 'missing');
+  assert.equal(row.title, '帮我修复旧会话标题生成的问题');
+  assert.equal(row.firstUserMessage, '');
+  assert.equal(row.source, 'llm');
+  assert.equal(row.suggestedTitle, '🐛 修复｜旧会话标题生成');
+  assert.ok(requests.some(request => request.messages[1].content.includes(row.title)));
+});
+
+test('transcripts extract user requests and discard metadata, empty messages, and control commands', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests, model: () => '修复｜OpenCode 指令验证' });
+  const path = await f.transcript('session-a', [
+    '<ADDITIONAL_METADATA>only metadata</ADDITIONAL_METADATA>',
+    '<USER_REQUEST> /compact </USER_REQUEST><ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+    '/clear',
+    '<USER_REQUEST>修复 OpenCode bug</USER_REQUEST><ADDITIONAL_METADATA>secret</ADDITIONAL_METADATA><USER_SETTINGS_CHANGE>config</USER_SETTINGS_CHANGE><SYSTEM_MESSAGE>noise</SYSTEM_MESSAGE>',
+    '/STATUS brief',
+    '/plan /review',
+    '/plan 修复登录',
+    '/antigravity-codex-commander 请帮我研究 OpenCode',
+    '<USER_REQUEST>继续</USER_REQUEST><USER_REQUEST>谢谢</USER_REQUEST>',
+    '<USER_REQUEST>孤立标签',
+  ]);
+  assert.deepEqual(await readUserMessages(path), {
+    messages: ['修复 OpenCode bug', '/plan 修复登录', '/antigravity-codex-commander 请帮我研究 OpenCode', '继续\n谢谢', '孤立标签'],
+    turns: 5,
+  });
+  assert.equal((await f.service.dashboard()).conversations[0].firstUserMessage, '修复 OpenCode bug');
+  await f.store.updateSettings({ backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  await f.service.previewHistory({ useModel: true });
+  const request = requests.find(item => item.messages[1].content.includes('修复 OpenCode bug'));
+  assert.ok(request);
+  assert.match(request.messages[0].content, /类型｜主题/);
+  assert.doesNotMatch(JSON.stringify(request), /USER_REQUEST|ADDITIONAL_METADATA|secret|USER_SETTINGS_CHANGE/);
+});
+
+test('background default titles only the first turn, unless dynamic retitling is enabled', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests, model: () => 'fix|Cache eviction' });
+  await f.store.updateSettings({ mode: 'background', backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).updated, true);
+  await f.transcript('session-a', ['Fix the cache invalidation', 'Thanks']);
+  assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).reason, 'DYNAMIC_DISABLED');
+  assert.equal(requests.length, 1);
+  await f.store.updateSettings({ dynamicRetitle: true });
+  await f.service.runBackground({ conversationId: 'session-a' });
+  assert.equal(requests.length, 2);
+});
+
+test('preview gives each concurrent model call its own timeout and reports failures', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests,
+    modelDelay: body => body.messages[1].content.includes('cache invalidation') ? 150 : 5,
+    model: () => 'docs|Pagination guide' });
+  for (let i = 0; i < 4; i++) {
+    const id = `timeout-${i}`;
+    f.rows.set(id, { id, state: { summary: `Old ${i}` }, annotations: {} });
+    await f.transcript(id, [`Write pagination guide ${i}`]);
+  }
+  await f.store.updateSettings({ backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = ms => timeout(ms === 25_000 ? 60 : ms);
+  let preview;
+  try { preview = await f.service.previewHistory({ useModel: true }); } finally { AbortSignal.timeout = timeout; }
+  assert.equal(requests.length, 6);
+  assert.equal(preview.modelSuccessCount, 5);
+  assert.equal(preview.modelFailureCount, 1);
+  assert.equal(preview.items[0].providerError, 'PROVIDER_FAILED');
+  assert.equal(preview.items[4].source, 'llm');
+  assert.equal(preview.items[5].source, 'llm');
+});
+
+test('blank zero-turn conversations without a title are excluded from dashboard and model preview', async t => {
+  const requests = [];
+  const f = await fixture(t, { modelRequests: requests, model: () => 'fix|Session cleanup' });
+  f.rows.set('blank-empty', { id: 'blank-empty', state: { summary: '' }, annotations: {} });
+  f.rows.set('blank-control-only', { id: 'blank-control-only', state: { summary: '   ' }, annotations: {} });
+  await f.transcript('blank-control-only', ['/clear', '<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>']);
+  await f.store.updateSettings({ backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+
+  const board = await f.service.dashboard();
+  assert.equal(board.conversations.some(row => row.conversationId === 'blank-empty' || row.conversationId === 'blank-control-only'), false);
+
+  const previewAll = await f.service.previewHistory({ useModel: true });
+  assert.equal(previewAll.items.some(row => row.conversationId === 'blank-empty' || row.conversationId === 'blank-control-only'), false);
+  assert.equal(previewAll.modelFailureCount, 0);
+
+  const previewByIds = await f.service.previewHistory({
+    conversationIds: ['blank-empty', 'blank-control-only', 'session-b'],
+    useModel: true,
+  });
+  assert.deepEqual(previewByIds.items.map(row => row.conversationId), ['session-b']);
+  assert.equal(previewByIds.totalCandidates, 1);
+  assert.equal(previewByIds.modelFailureCount, 0);
+});

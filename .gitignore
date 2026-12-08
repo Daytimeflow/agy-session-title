@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+settings.json
+state.json
+secrets.json
+ls_bridge.json
+*.lock
+*.tmp
+*.zip
+.DS_Store
+worker-status.json
+reviewed-titles.json
+*.lock.reap

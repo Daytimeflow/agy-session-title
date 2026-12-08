@@ -1,0 +1,11 @@
+{
+  "Session Title": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash ./bin/session-title-stop.sh",
+        "timeout": 15
+      }
+    ]
+  }
+}

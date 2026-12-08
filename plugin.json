@@ -1,0 +1,12 @@
+{
+  "name": "agy-session-title",
+  "displayName": "Session Title",
+  "version": "0.1.0",
+  "description": "Name Antigravity conversations, protect manual titles, and review or undo history cleanup.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Session Title 面板，看看当前命名策略",
+    "把当前会话命名为简短具体的中文标题",
+    "Preview titles for my unformatted conversations before applying any changes"
+  ]
+}
