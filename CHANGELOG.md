@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1] - 2026-12-09
+
+- Fixed first titles waiting for `/goal` continuations and long-running background tasks to become idle. Dynamic retitling still waits for idle.
+- Added asynchronous background first-title attempts from PreInvocation, with a per-conversation cooldown and Stop recovery. Zero-config keeps using MCP.
+- Used the task text after slash-mode and skill prefixes for title suggestions and skipped bare commands and session controls.
+- Preserved title locks in large state files and kept nested sessions and synthetic inputs out of automatic naming and worker history.
+- Serialized concurrent background evaluations and deduplicated automatic writes across background and MCP without treating a native first title as a manual edit.
+
 ## [0.3.0] - 2026-12-09
 
 - Added a bilingual English and Simplified Chinese panel with automatic language detection and a top-bar switch that preserves drafts and selections.

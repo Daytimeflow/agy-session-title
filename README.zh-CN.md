@@ -18,7 +18,7 @@
 每天开很多 Antigravity 对话，过几天再找，标题往往说不清当时在做什么。Session Title 帮你把会话整理成容易辨认的名字，比如 `🐛 修复｜搜索缓存失效`。
 
 - **零配置开箱**：默认由当前对话的助手提议标题，不需要另配模型账号。
-- **后台异步**：可选独立模型模式，Stop hook 先返回，再由后台工作进程处理；实际耗时取决于模型和连接。
+- **后台异步**：可选独立模型模式，PreInvocation 和 Stop 可异步派发首次命名，实际耗时取决于模型和连接。
 - **手改自动锁定**：检测已跟踪标题被手动修改后保护它；每个会话最多可逐步恢复之前的 5 个标题。
 - **中英双语面板**：默认跟随宿主语言，支持在顶栏一键切换简体中文和英文，会话标题语言保持原设置。
 - **历史批量整理**：先预览和选择，再应用；可以撤销上一次批量改名。
@@ -29,7 +29,7 @@
 
 ### 方式 A：下载 Release 压缩包（推荐）
 
-从 [v0.3.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.0) 下载 `agy-session-title-v0.3.0.zip` 或 `agy-session-title-v0.3.0.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
+从 [v0.3.1 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.1) 下载 `agy-session-title-v0.3.1.zip` 或 `agy-session-title-v0.3.1.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
 
 ```sh
 ./scripts/install.sh
@@ -90,7 +90,7 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.3.0.zip --strict
+agy plugin validate release/agy-session-title-v0.3.1.zip --strict
 ```
 
 </details>
@@ -98,7 +98,7 @@ agy plugin validate release/agy-session-title-v0.3.0.zip --strict
 ## 两种命名模式与核心能力
 
 - **`zero-config`（默认）**：当前对话助手通过 MCP 提议标题，无需额外模型账号；Stop hook 立即返回。
-- **`background`**：回复结束后由独立后台进程命名。面板可自动探测本机 `agy`、`codex`、`dsh` CLI，使用已安装且已登录的工具；也可配置 OpenAI 兼容、Anthropic Messages、Gemini API，或本机 Ollama / LM Studio。API 地址允许 HTTPS 或回环 HTTP；本机 Ollama 和 LM Studio 可不填密钥。
+- **`background`**：独立后台进程可在首轮执行期间命名，已有标题后的动态改名等待会话空闲。面板可自动探测本机 `agy`、`codex`、`dsh` CLI，使用已安装且已登录的工具；也可配置 OpenAI 兼容、Anthropic Messages、Gemini API，或本机 Ollama / LM Studio。API 地址允许 HTTPS 或回环 HTTP；本机 Ollama 和 LM Studio 可不填密钥。
 
 | 设置 | 默认 | 作用 |
 | --- | --- | --- |

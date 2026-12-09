@@ -16,7 +16,7 @@
 After a few days of coding in Antigravity, a long list of conversations can be hard to navigate. Session Title gives them recognizable names such as `🐛 Fix｜Search cache expiry`.
 
 - **Works out of the box**: by default, the current conversation assistant proposes a title; no separate model account is needed.
-- **Asynchronous background option**: the Stop hook returns before a separate worker runs. Actual timing depends on the model and connection.
+- **Asynchronous background option**: PreInvocation and Stop can dispatch a separate worker for the first title. Actual timing depends on the model and connection.
 - **Manual edits are protected**: a detected manual change to a tracked title locks it. You can step back through up to five previous titles per conversation.
 - **Bilingual English and Simplified Chinese panel**. The panel follows your host language by default, and you can switch languages from the top bar without changing the title language.
 - **Organize history in batches**: preview and select suggestions before applying them, then undo the most recent batch if needed.
@@ -27,7 +27,7 @@ You need **macOS or Linux, Bash, and Node.js 22+**. The launchers skip older Nod
 
 ### Option A: Release archive (recommended)
 
-Download `agy-session-title-v0.3.0.zip` or `agy-session-title-v0.3.0.tar.gz` and its matching `.sha256` from [v0.3.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.0). Verify and extract the archive, then run from the extracted directory:
+Download `agy-session-title-v0.3.1.zip` or `agy-session-title-v0.3.1.tar.gz` and its matching `.sha256` from [v0.3.1 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.1). Verify and extract the archive, then run from the extracted directory:
 
 ```sh
 ./scripts/install.sh
@@ -88,7 +88,7 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.3.0.zip --strict
+agy plugin validate release/agy-session-title-v0.3.1.zip --strict
 ```
 
 </details>
@@ -96,7 +96,7 @@ agy plugin validate release/agy-session-title-v0.3.0.zip --strict
 ## Naming modes and features
 
 - **`zero-config` (default)**: the current conversation assistant proposes a title through MCP, without a separate model account. The Stop hook returns immediately.
-- **`background`**: a separate worker names the conversation after a reply. The panel detects local `agy`, `codex`, and `dsh` CLIs; use an installed, authenticated tool. Alternatively, configure an OpenAI-compatible, Anthropic Messages, or Gemini API, or local Ollama / LM Studio. API URLs must use HTTPS or loopback HTTP; local Ollama and LM Studio can work without a key.
+- **`background`**: a separate worker can name a conversation during the first turn. Dynamic retitling waits until the conversation is idle. The panel detects local `agy`, `codex`, and `dsh` CLIs; use an installed, authenticated tool. Alternatively, configure an OpenAI-compatible, Anthropic Messages, or Gemini API, or local Ollama / LM Studio. API URLs must use HTTPS or loopback HTTP; local Ollama and LM Studio can work without a key.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |

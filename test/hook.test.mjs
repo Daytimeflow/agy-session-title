@@ -15,18 +15,19 @@ function fixture(t, settings) {
   writeFileSync(join(data, 'settings.json'), JSON.stringify(settings));
   writeFileSync(join(dir, 'hook.mjs'), readFileSync(new URL('../dist/hook.mjs', import.meta.url)));
   writeFileSync(join(dir, 'worker.mjs'), `
-    import { writeFileSync } from 'node:fs';
+    import { appendFileSync, writeFileSync } from 'node:fs';
     let input = '';
     for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+    appendFileSync(new URL('./starts', import.meta.url), input + '\\n');
     await new Promise(resolve => setTimeout(resolve, 550));
     writeFileSync(new URL('./marker', import.meta.url), JSON.stringify({
       guard: process.env.AGY_SESSION_TITLE_HOOK, event: JSON.parse(input), args: process.argv.slice(2),
     }));
   `);
-  function launch(env = {}, payload) {
+  function launch(env = {}, payload, args = []) {
     return new Promise((resolve, reject) => {
       const started = performance.now();
-      const child = spawn(process.execPath, [join(dir, 'hook.mjs')], {
+      const child = spawn(process.execPath, [join(dir, 'hook.mjs'), ...args], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, AGY_SESSION_TITLE_HOOK: '', PLUGIN_DATA: data, ...env },
       });
@@ -41,10 +42,16 @@ function fixture(t, settings) {
       });
     });
   }
-  return { data, marker: join(dir, 'marker'), launch };
+  return { data, marker: join(dir, 'marker'), starts: join(dir, 'starts'), launch };
 }
 
 const event = { conversationId: 'session-a', transcriptPath: '/tmp/transcript.jsonl', lastUserInput: 'Fix login' };
+const hostBridge = { ANTIGRAVITY_LS_ADDRESS: 'http://127.0.0.1:1234', ANTIGRAVITY_CSRF_TOKEN: ['fixture', 'token'].join('-') };
+
+async function waitForFile(path) {
+  for (let elapsed = 0; elapsed < 1800 && !existsSync(path); elapsed += 25) await delay(25);
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
 
 test('default and recursion fast paths exit without reading unfinished stdin', { timeout: 1000 }, async t => {
   const zero = fixture(t, { mode: 'zero-config' });
@@ -70,21 +77,87 @@ test('background Stop returns before the detached worker finishes and injects th
   assert.deepEqual(JSON.parse(readFileSync(f.marker)), { guard: '1', event, args: [] });
 });
 
-test('locked and continuation events never start a background worker', { timeout: 2000 }, async t => {
+test('busy Stop dispatches an initial /goal title and defers tracked live and historical retitles', async t => {
+  const f = fixture(t, { mode: 'background', dynamicRetitle: true, dynamicHistoryRetitle: true });
+  const tasks = { ...event, lastUserInput: '/goal Fix login' };
+  const flags = { continuationActive: true, fullyIdle: false };
+  const statePath = join(f.data, 'state.json');
+  writeFileSync(statePath, JSON.stringify({ conversations: {
+    live: { generatedTitle: '🐛 Fix｜Login' }, old: { generatedTitle: '🐛 Fix｜Login', historical: true },
+  }, backups: [] }));
+  for (const conversationId of ['live', 'old']) {
+    for (const busy of [flags, { continuation_active: true }, { fully_idle: false }]) {
+      assert.equal((await f.launch({}, { ...tasks, conversationId, ...busy })).stdout, '{}\n');
+    }
+  }
+  assert.equal((await f.launch({}, { ...tasks, ...flags })).stdout, '{}\n');
+  assert.deepEqual((await waitForFile(f.marker)).event, { ...tasks, fullyIdle: false });
+  assert.equal(readFileSync(f.starts, 'utf8').trim().split('\n').length, 1);
+});
+
+test('large state preserves locks and generated-title guards in both hooks', async t => {
   const f = fixture(t, { mode: 'background' });
-  writeFileSync(join(f.data, 'state.json'), JSON.stringify({ conversations: { 'session-a': { lockedByUser: true } } }));
+  const conversations = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [
+    `historical-${i}`, { generatedTitle: '🐛 Fix｜' + 'x'.repeat(60), originalTitle: 'x'.repeat(200) },
+  ]));
+  conversations.locked = { lockedByUser: true };
+  conversations.named = { generatedTitle: '🐛 Fix｜Login' };
+  const state = JSON.stringify({ conversations, backups: [] });
+  assert.ok(Buffer.byteLength(state) > 128 * 1024);
+  t.diagnostic(`State size: ${Buffer.byteLength(state)} bytes, ${Object.keys(conversations).length} sessions`);
+  writeFileSync(join(f.data, 'state.json'), state);
+  await Promise.all(['locked', 'named'].flatMap(conversationId => [
+    f.launch({}, { ...event, conversationId }),
+    f.launch(hostBridge, { ...event, conversationId }, ['--pre']),
+  ]));
   assert.equal((await f.launch({}, event)).stdout, '{}\n');
-  assert.equal((await f.launch({}, { ...event, conversationId: 'session-b', continuationActive: true })).stdout, '{}\n');
-  assert.equal((await f.launch({}, { ...event, conversationId: 'session-b', terminationReason: 'eRrOr' })).stdout, '{}\n');
-  assert.equal((await f.launch({}, { ...event, conversationId: 'session-b', lastUserInput: '题'.repeat(90_000) })).stdout, '{}\n');
-  await delay(650);
+  assert.equal((await waitForFile(f.marker)).event.conversationId, event.conversationId);
+  assert.equal(readFileSync(f.starts, 'utf8').trim().split('\n').length, 1);
+  assert.equal(existsSync(join(f.data, 'first-title-attempts.json')), false);
+});
+
+test('PreInvocation dispatches one detached initial worker and does not wait for its result', async t => {
+  const f = fixture(t, { mode: 'background' });
+  const payload = { ...event, lastUserInput: '/plan Fix login' };
+  const invoke = () => f.launch(hostBridge, payload, ['--pre']);
+  const outcomes = await Promise.all([invoke(), invoke(), invoke(), invoke()]);
+  assert.ok(outcomes.every(result => result.code === 0 && result.stdout === '{}\n' && result.elapsed < 450));
+  t.diagnostic(`Concurrent PreInvocation round trips: ${outcomes.map(result => result.elapsed.toFixed(1)).join(', ')} ms`);
   assert.equal(existsSync(f.marker), false);
+  assert.deepEqual((await waitForFile(f.marker)).event, { ...payload, firstOnly: true });
+  await invoke();
+  assert.equal(readFileSync(f.starts, 'utf8').trim().split('\n').length, 1);
+});
+
+test('PreInvocation never dispatches in zero-config, disabled or auto-title-off modes', async t => {
+  const fixtures = [
+    fixture(t, { mode: 'zero-config', autoTitle: true, dynamicHistoryRetitle: true }),
+    fixture(t, { mode: 'background', enabled: false }),
+    fixture(t, { mode: 'background', autoTitle: false, dynamicHistoryRetitle: true }),
+  ];
+  for (const f of fixtures) assert.equal((await f.launch(hostBridge, event, ['--pre'])).stdout, '{}\n');
+  await delay(100);
+  for (const f of fixtures) assert.equal(existsSync(f.starts), false);
+});
+
+test('both hooks reject nested events and Stop rejects error, canceled and over-limit events', async t => {
+  const f = fixture(t, { mode: 'background' });
+  for (const flags of [{ parentConversationId: 'parent' }, { nesting_depth: 1 }, { metadata: { nestingDepth: 2 } }]) {
+    assert.equal((await f.launch({}, { ...event, ...flags })).stdout, '{}\n');
+    assert.equal((await f.launch(hostBridge, { ...event, ...flags }, ['--pre'])).stdout, '{}\n');
+  }
+  for (const flags of [{ terminationReason: 'eRrOr' }, { termination_reason: 'USER_CANCELED' }, { lastUserInput: '题'.repeat(90_000) }]) {
+    assert.equal((await f.launch({}, { ...event, ...flags })).stdout, '{}\n');
+  }
+  await delay(100);
+  assert.equal(existsSync(f.starts), false);
+  assert.equal(existsSync(join(f.data, 'first-title-attempts.json')), false);
 });
 
 test('Stop ignores control-only input without starting a background worker', { timeout: 2000 }, async t => {
   const f = fixture(t, { mode: 'background', dynamicRetitle: true });
-  writeFileSync(join(f.data, 'state.json'), JSON.stringify({ conversations: { 'session-a': { generatedTitle: 'Tracked' } } }));
-  for (const lastUserInput of ['<USER_REQUEST>\n/compact \n</USER_REQUEST>', '/clear', '/plan /review']) {
+  writeFileSync(join(f.data, 'state.json'), JSON.stringify({ conversations: { 'session-a': { generatedTitle: 'Tracked' } }, backups: [] }));
+  for (const lastUserInput of ['<USER_REQUEST>\n/compact \n</USER_REQUEST>', '/clear', '/goal', '/plan /review']) {
     const result = await f.launch({}, { ...event, lastUserInput });
     assert.equal(result.code, 0);
     assert.equal(result.stdout, '{}\n');
@@ -96,7 +169,7 @@ test('Stop ignores control-only input without starting a background worker', { t
 test('Stop forwards a historical retitle with the live-only switch off', { timeout: 2500 }, async t => {
   const f = fixture(t, { mode: 'background', autoTitle: false, dynamicRetitle: false, dynamicHistoryRetitle: true });
   writeFileSync(join(f.data, 'state.json'), JSON.stringify({
-    conversations: { 'session-a': { generatedTitle: 'Tracked', historical: true } },
+    conversations: { 'session-a': { generatedTitle: 'Tracked', historical: true } }, backups: [],
   }));
   const payload = { ...event, lastUserInput: '题'.repeat(50_000) };
   assert.equal((await f.launch({}, payload)).stdout, '{}\n');

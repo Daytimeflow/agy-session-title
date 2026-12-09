@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { extractHumanMessageText, isControlOnlyMessage } from '../src/core/agy-adapter.mjs';
 import {
   TYPES, alignThemeToMessage, assembleSessionTitle, buildDynamicRetitlePrompt, buildFirstPrompt,
   classifyHeuristic, inferLocaleFromMessage, isFormattedPluginTitle, isRedundantTheme, parseTypeAndTheme, truncateUtf8,
@@ -113,6 +114,41 @@ test('heuristic removes XML, slash commands, markdown and conversational filler'
   assert.equal(result.theme, 'OpenCode 的 指令验证');
   assert.doesNotMatch(result.theme, /USER_REQUEST|antigravity-codex-commander|metadata|[<>/`*]/);
   assert.equal(alignThemeToMessage('OpenCode 指令验证', '<USER_REQUEST>修复 OpenCode bug</USER_REQUEST>'), 'OpenCode 指令验证');
+});
+
+test('slash task modes share task extraction across heuristics, locale and both model prompts', () => {
+  for (const mode of ['goal', 'plan', 'boost', 'teamwork', 'swarm', 'grill-me', 'learn', 'example.skill:review']) {
+    const task = '修复登录回调';
+    const raw = `<ADDITIONAL_METADATA><USER_REQUEST>hidden</USER_REQUEST></ADDITIONAL_METADATA><USER_REQUEST>/${mode}\n${task}</USER_REQUEST>`;
+    assert.equal(extractHumanMessageText(raw), task);
+    assert.equal(isControlOnlyMessage(raw), false);
+    assert.deepEqual(classifyHeuristic(raw), classifyHeuristic(task));
+    assert.deepEqual(buildFirstPrompt(raw), buildFirstPrompt(task));
+    assert.deepEqual(buildDynamicRetitlePrompt('🐛 修复｜登录', [raw, '/compact', '/goal']),
+      buildDynamicRetitlePrompt('🐛 修复｜登录', [task]));
+    assert.equal(alignThemeToMessage('Wrong language', raw), task);
+  }
+  for (const command of ['/goal', '/plan /review', '/compact please shorten', '/clear', '<USER_REQUEST>/STATUS</USER_REQUEST>']) {
+    assert.equal(isControlOnlyMessage(command), true);
+    assert.equal(extractHumanMessageText(command), '');
+  }
+  assert.equal(extractHumanMessageText('/goal /plan Fix login'), 'Fix login');
+  assert.equal(extractHumanMessageText('/go:debug /workspace/example/repo needs cleanup'), '/workspace/example/repo needs cleanup');
+});
+
+test('first and dynamic title prompts preserve slash-prefixed task subjects', () => {
+  for (const [input, body] of [
+    ['/goal /tmp 不要删除', '/tmp 不要删除'],
+    [' /goal /tmp', '/tmp'],
+    ['/plan /help 文档补充示例', '/help 文档补充示例'],
+  ]) {
+    assert.equal(isControlOnlyMessage(input), false);
+    assert.equal(extractHumanMessageText(input), body);
+    const first = buildFirstPrompt(input);
+    assert.equal(JSON.parse(first.user.split('\n').at(-1))[0].text, body);
+    assert.equal(JSON.parse(buildDynamicRetitlePrompt('📝 Docs｜Examples', [input]).user).messages[0].text, body);
+    assert.ok(classifyHeuristic(input).theme);
+  }
 });
 
 test('dynamic prompts use earlier Chinese messages or the Chinese title for English follow-ups', () => {

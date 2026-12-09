@@ -7,6 +7,7 @@ state.json
 secrets.json
 ls_bridge.json
 bridge-hint.json
+first-title-attempts.json
 *.lock
 *.tmp
 *.zip

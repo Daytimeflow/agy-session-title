@@ -75,7 +75,7 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
     });
   tool('get_title_status', 'Title status', 'Check a conversation title, settings, lock and Antigravity connection.', { conversationId: id.optional() },
     both, service.getTitleStatus);
-  tool('set_session_title', 'Set title', 'Set a structured title for the active or specified conversation. Use force only for explicit manual requests. A locked title stays protected.',
+  tool('set_session_title', 'Set title', 'Set a structured title for a top-level conversation. Automatic requests follow zero-config policies and require a real user turn. Use force only for explicit manual requests. A locked title stays protected.',
     setTitleSchema, both, service.setSessionTitle);
   tool('app_get_dashboard', 'Session dashboard', 'Read policies, recent conversations and the last batch.', {}, appOnly, service.dashboard);
   tool('app_get_connection_status', 'Check write connection', 'Check the Antigravity write connection without reading history.', {}, appOnly, connectionStatus);

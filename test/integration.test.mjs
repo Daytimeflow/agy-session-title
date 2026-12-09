@@ -37,6 +37,7 @@ async function fixture(t, context = {}) {
     if (req.url === '/v1/chat/completions') {
       context.modelRequests?.push(body);
       context.modelHeaders?.push(req.headers);
+      await context.beforeModel?.(body);
       if (context.modelDelay) await delay(context.modelDelay(body));
       if (context.modelStatus) return send(context.modelStatus, { error: 'private upstream details' });
       return send(200, { choices: [{ message: { content: context.model?.(body) } }] });
@@ -55,7 +56,10 @@ async function fixture(t, context = {}) {
       return send(200, { conversations: [...rows.values()].slice(0, body.pageSize) });
     }
     if (!row) return send(404, {});
-    if (method === 'GetConversation') return send(200, row);
+    if (method === 'GetConversation') {
+      await context.beforeGet?.(body);
+      return send(200, row);
+    }
     if (method === 'UpdateConversation') {
       await context.beforeUpdate?.(body);
       if (context.reject?.(body)) return send(502, {});
@@ -412,17 +416,35 @@ test('transport errors without a definite refusal retain the cached bridge', asy
 });
 
 const preEvent = { conversationId: 'session-a', invocationNum: 1, hookEventName: 'PreInvocation' };
-const registeredPre = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'))['Session Title'].PreInvocation[0];
+const registeredHooks = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'))['Session Title'];
+const registeredPre = registeredHooks.PreInvocation[0];
 
 function runPre(f, event = preEvent, env = {}, args = ['-c', registeredPre.command]) {
   const result = execute('/bin/bash', args, {
     cwd: root, timeout: registeredPre.timeout * 1000, env: {
-      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir,
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_HOOK: '',
       ...env,
     },
   });
   result.child.stdin.end(JSON.stringify(event));
   return result;
+}
+
+function runStop(f, event) {
+  const result = execute('/bin/bash', ['-c', registeredHooks.Stop[0].command], {
+    cwd: root, timeout: 2000, env: { ...f.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+      PLUGIN_DATA: f.stateDir, PLUGIN_ROOT: root, AGY_SESSION_TITLE_HOOK: '' },
+  });
+  result.child.stdin.end(JSON.stringify(event));
+  return result;
+}
+
+async function waitUntil(predicate, label) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await predicate()) return;
+    await delay(35);
+  }
+  assert.fail(label);
 }
 
 function hintCommand(stdout) {
@@ -471,9 +493,9 @@ printf '%s\\n' 'fix|Bridge renewals'
   assert.deepEqual(JSON.parse(stdout), { connected: true, expiresInSeconds: 604800 });
   assert.deepEqual(await status(), { connected: true });
   const started = performance.now();
-  assert.equal((await runPre(f)).stdout, '{}\n');
+  assert.equal((await runPre(f, preEvent, env)).stdout, '{}\n');
   t.diagnostic(`Registered PreInvocation with a live legacy bridge: ${(performance.now() - started).toFixed(1)} ms`);
-  await worker();
+  await waitUntil(() => f.store.getWorkerStatus()?.code === 'UPDATED', 'PreInvocation did not name the session after bridge recovery');
   assert.equal(f.store.getWorkerStatus().code, 'UPDATED');
   assert.equal(f.store.getWorkerStatus().source, 'llm');
   assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Bridge renewals');
@@ -503,6 +525,39 @@ test('PreInvocation removes refused, rejected, and expired bridges and records a
       refused: 'LS_UNREACHABLE', 401: 'LS_AUTH_FAILED', 403: 'LS_AUTH_FAILED', expired: 'LS_BRIDGE_EXPIRED',
     }[failure]));
     assert.equal(f.store.readBridge(), undefined, failure);
+  }
+});
+
+test('registered PreInvocation skips busy cleanup, bridge hints and initial dispatch in under one second', async t => {
+  for (const scenario of ['expired', 'rejected', 'hint', 'first-title']) {
+    const f = await fixture(t);
+    const firstTitle = scenario === 'first-title';
+    const lockPath = join(f.stateDir, firstTitle ? 'first-title-attempts.lock' : 'bridge.lock');
+    const cached = scenario === 'expired' || scenario === 'rejected';
+    if (cached) {
+      await f.store.saveBridge({ address: f.env.ANTIGRAVITY_LS_ADDRESS,
+        token: scenario === 'rejected' ? ['rejected', 'credential'].join('-') : fixtureCsrf,
+        checkedAt: Date.now() - (scenario === 'expired' ? 8 * 24 * 60 * 60_000 : 0) });
+    }
+    await f.store.updateSettings({ mode: firstTitle ? 'background' : 'zero-config' });
+    await writeFile(lockPath, String(process.pid));
+    const before = f.store.readBridge();
+    const started = performance.now();
+    const env = firstTitle ? f.env : {};
+    assert.equal((await runPre(f, preEvent, env)).stdout, '{}\n', scenario);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1000, `${scenario} took ${elapsed.toFixed(1)} ms`);
+    t.diagnostic(`Busy PreInvocation ${scenario}: ${elapsed.toFixed(1)} ms`);
+    assert.deepEqual(f.store.readBridge(), before, scenario);
+    await assert.rejects(stat(join(f.stateDir, 'bridge-hint.json')), { code: 'ENOENT' });
+    await assert.rejects(stat(join(f.stateDir, 'first-title-attempts.json')), { code: 'ENOENT' });
+    await rm(lockPath);
+    if (firstTitle) {
+      assert.equal((await runPre(f, preEvent, env)).stdout, '{}\n');
+      await waitUntil(() => f.store.getWorkerStatus()?.updated, 'first-title dispatch could not recover after lock release');
+    } else {
+      hintCommand((await runPre(f)).stdout);
+    }
   }
 });
 
@@ -556,6 +611,112 @@ test('PreInvocation returns an empty object when disabled, guarded, or already g
   const direct = await execute(process.execPath, [join(root, 'dist/hook.mjs'), '--pre'], { env: { PLUGIN_DATA: f.stateDir } });
   assert.equal(direct.stdout, '{}\n');
   await assert.rejects(stat(join(f.stateDir, 'bridge-hint.json')), { code: 'ENOENT' });
+});
+
+test('registered hooks title a busy /goal once before Stop, then wait for idle to retitle', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, { modelRequests, modelDelay: () => 650,
+    model: body => body.messages[1].content.includes('deploy') ? 'release|Rollout checklist' : 'fix|Cache invalidation' });
+  await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const conversationId = 'session-a';
+  const first = '/goal Fix cache invalidation';
+  const transcriptPath = await f.transcript(conversationId, [first]);
+  f.rows.get(conversationId).annotations.title = 'Fix cache invalid...';
+  const input = { ...preEvent, transcriptPath, lastUserInput: first };
+  const started = performance.now();
+  assert.equal((await runPre(f, input, f.env)).stdout, '{}\n');
+  t.diagnostic(`Registered first-title PreInvocation response: ${(performance.now() - started).toFixed(1)} ms`);
+  assert.equal(f.updates.length, 0);
+  await waitUntil(() => modelRequests.length === 1, 'PreInvocation did not call the background model without Stop');
+  assert.equal((await runStop(f, { ...input, continuationActive: true, fullyIdle: false })).stdout, '{}\n');
+  await waitUntil(() => f.store.getWorkerStatus()?.code === 'UPDATED', 'first title was never written');
+  assert.equal(f.rows.get(conversationId).annotations.title, '🐛 Fix｜Cache invalidation');
+  assert.equal(f.store.getState().conversations[conversationId].lockedByUser, false);
+  assert.doesNotMatch(modelRequests[0].messages[1].content, /\/goal/);
+
+  const second = '/plan Prepare a deploy checklist';
+  await f.transcript(conversationId, [first, second]);
+  const followUp = { ...input, lastUserInput: second };
+  await Promise.all([runPre(f, followUp, f.env), runStop(f, { ...followUp, continuation_active: true, fullyIdle: false })]);
+  await waitUntil(() => f.store.readBridge(), 'Stop did not complete its bridge refresh');
+  assert.equal(modelRequests.length, 1);
+  assert.equal(f.updates.length, 1);
+  assert.equal((await runStop(f, { ...followUp, fullyIdle: true })).stdout, '{}\n');
+  await waitUntil(() => f.updates.length === 2, 'idle Stop did not retitle');
+  assert.equal(f.rows.get(conversationId).annotations.title, '🚀 Release｜Rollout checklist');
+  assert.equal(modelRequests.length, 2);
+  assert.doesNotMatch(modelRequests[1].messages[1].content, /\/plan|\/goal/);
+});
+
+test('busy Stop recovers immediately after an in-flight PreInvocation misses its transcript', async t => {
+  const f = await fixture(t);
+  await f.store.updateSettings({ mode: 'background' });
+  const conversationId = 'session-a';
+  const lastUserInput = '/goal Fix the cache invalidation';
+  const input = { ...preEvent, lastUserInput, transcriptPath: join(f.dir, 'late.jsonl') };
+  assert.equal((await runPre(f, input, f.env)).stdout, '{}\n');
+  await waitUntil(() => stat(join(f.stateDir, `background-${conversationId}.lock`)).catch(() => false),
+    'the first worker never began waiting on its transcript');
+  const stop = { ...input, transcriptPath: f.adapter.transcriptFor(conversationId), fullyIdle: false, continuationActive: true };
+  assert.equal((await runStop(f, stop)).stdout, '{}\n');
+  await waitUntil(() => f.store.getWorkerStatus()?.updated, 'Stop could not recover within the PreInvocation cooldown');
+  assert.equal(f.updates.length, 1);
+  assert.equal(f.store.getWorkerStatus().recent.length, 1);
+});
+
+test('PreInvocation can retry a transient provider failure after its cooldown', async t => {
+  let providerCalls = 0;
+  const f = await fixture(t, { model: () => (++providerCalls === 1 ? 'unparseable' : 'docs|Imports') });
+  await f.store.updateSettings({ mode: 'background',
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const lastUserInput = '/learn Thanks';
+  const transcriptPath = await f.transcript('session-a', [lastUserInput]);
+  const input = { ...preEvent, transcriptPath, lastUserInput };
+  await runPre(f, input, f.env);
+  await waitUntil(() => f.store.getWorkerStatus()?.code === 'PROVIDER_OUTPUT_INVALID', 'first provider failure is missing');
+  assert.equal(f.updates.length, 0);
+  await runPre(f, input, f.env);
+  assert.equal(providerCalls, 1);
+  await writeFile(join(f.stateDir, 'first-title-attempts.json'), JSON.stringify({ 'session-a': Date.now() - 60_001 }));
+  await runPre(f, input, f.env);
+  await waitUntil(() => f.store.getWorkerStatus()?.updated, 'PreInvocation did not retry after cooldown');
+  assert.equal(providerCalls, 2);
+  assert.equal(f.updates.length, 1);
+});
+
+test('a zero-config write wins when the mode changes while PreInvocation waits for its model', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, { modelRequests, model: () => 'fix|Background proposal', modelDelay: () => 600 });
+  await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  await runPre(f, { ...preEvent, lastUserInput: '/goal Fix the cache invalidation' }, f.env);
+  await waitUntil(() => modelRequests.length === 1, 'the background proposal did not start');
+  await f.store.updateSettings({ mode: 'zero-config' });
+  const result = await f.service.setSessionTitle({ conversationId: 'session-a', type: 'fix', theme: 'Cache invalidation' });
+  assert.equal(result.updated, true);
+  await waitUntil(() => stat(join(f.stateDir, 'background-session-a.lock')).then(() => false, () => true),
+    'the background evaluation did not finish');
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Cache invalidation');
+  assert.equal(f.updates.length, 1);
+});
+
+test('busy Stop can first format a resumed session with only dynamic history enabled', async t => {
+  const f = await fixture(t, { model: body => body.messages[1].content.includes('migration') ? 'docs|Cursor migration' : 'docs|Cursor pagination' });
+  await f.store.updateSettings({ mode: 'background', autoTitle: false, dynamicHistoryRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const conversationId = 'session-b';
+  const messages = ['Write an API guide', '/plan Add an example of cursor pagination'];
+  const transcriptPath = await f.transcript(conversationId, messages);
+  const stop = { conversationId, transcriptPath, lastUserInput: messages.at(-1), fullyIdle: false, continuationActive: true };
+  await runStop(f, stop);
+  await waitUntil(() => f.store.getWorkerStatus()?.code === 'UPDATED', 'the busy historical session did not receive its first title');
+  assert.equal(f.rows.get(conversationId).annotations.title, '📝 Docs｜Cursor pagination');
+  assert.equal(f.store.getState().conversations[conversationId].historical, true);
+  await f.transcript(conversationId, [...messages, '/goal Write the migration guide']);
+  const result = await f.service.runBackground({ ...stop, lastUserInput: '/goal Write the migration guide' });
+  assert.equal(result.reason, 'FIRST_TITLE_ONLY');
+  assert.equal(f.updates.length, 1);
 });
 
 test('partial apply failures and later host edits are preserved during rollback', async t => {
@@ -651,7 +812,7 @@ test('background gives up with distinct results after bounded transcript retries
   await f.store.updateSettings({ mode: 'background' });
   const started = performance.now();
   const [missing, stale] = await Promise.all([
-    f.service.runBackground({ conversationId: 'session-a', transcriptPath: join(f.dir, 'missing.jsonl') }),
+    f.service.runBackground({ conversationId: 'session-b', transcriptPath: join(f.dir, 'missing.jsonl') }),
     f.service.runBackground({ conversationId: 'session-a', lastUserInput: 'Pending write' }),
   ]);
   assert.deepEqual([missing.reason, stale.reason], ['TRANSCRIPT_UNAVAILABLE', 'STALE_TRANSCRIPT']);
@@ -672,6 +833,115 @@ test('background skips /compact before reading the transcript or changing a hist
   assert.equal(result.reason, 'CONTROL_COMMAND');
   assert.deepEqual(f.updates, []);
   assert.equal((await f.adapter.getConversation('session-b')).title, title);
+});
+
+test('background aborts a modeled write and pins concurrent manual edits at first title and retitle', async t => {
+  for (const tracked of [false, true]) {
+    const modelStarted = Promise.withResolvers();
+    const modelRelease = Promise.withResolvers();
+    const f = await fixture(t, { model: () => 'docs|Cursor migration', beforeModel: async () => {
+      modelStarted.resolve();
+      await modelRelease.promise;
+    } });
+    const conversationId = 'session-a';
+    const row = f.rows.get(conversationId);
+    if (tracked) {
+      assert.equal((await f.service.setSessionTitle({ conversationId, type: 'fix', theme: 'Cache invalidation' })).updated, true);
+      await f.transcript(conversationId, ['Fix the cache invalidation', 'Document cursor migration']);
+    }
+    await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
+      backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+    const previousWrites = f.updates.length;
+    const run = f.service.runBackground({ conversationId });
+    try {
+      await modelStarted.promise;
+      row.annotations = { ...row.annotations, title: 'My manual title', tags: ['owner-edit'], pinned: false };
+    } finally {
+      modelRelease.resolve();
+    }
+    assert.deepEqual(await run, { updated: false, reason: 'LOCKED', title: 'My manual title', locked: true, providerError: undefined });
+    assert.equal(f.updates.length, previousWrites);
+    const record = f.store.getState().conversations[conversationId];
+    assert.equal(record.lockedByUser, true);
+    assert.equal(record.lastSeenTitle, 'My manual title');
+    assert.equal(record.pending, undefined);
+    assert.deepEqual(row.annotations, { title: 'My manual title', tags: ['owner-edit'], pinned: false });
+    assert.equal((await f.service.runBackground({ conversationId })).reason, 'LOCKED');
+    assert.equal(f.updates.length, previousWrites);
+  }
+});
+
+test('a changed title aborts the write when automatic locking is off and a native first annotation can retry', async t => {
+  for (const native of [false, true]) {
+    let row;
+    let first = true;
+    const f = await fixture(t, { model: () => 'fix|Cache invalidation', beforeModel: () => {
+      if (first) row.annotations.title = native ? 'Fix the cache…' : 'My manual title';
+      first = false;
+    } });
+    row = f.rows.get('session-a');
+    await f.store.updateSettings({ mode: 'background', lockUserEditedTitle: native,
+      backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+    assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).reason, 'TITLE_CHANGED');
+    assert.equal(f.updates.length, 0);
+    assert.equal(f.store.getState().conversations['session-a']?.lockedByUser, undefined);
+    if (native) assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).updated, true);
+  }
+});
+
+test('background refreshes live annotations under the state write lock before sending its title', async t => {
+  const modelStarted = Promise.withResolvers();
+  const modelRelease = Promise.withResolvers();
+  const writeStarted = Promise.withResolvers();
+  const writeRelease = Promise.withResolvers();
+  const lockedReads = [];
+  const f = await fixture(t, { model: () => 'fix|Cache invalidation', beforeModel: async () => {
+    modelStarted.resolve();
+    await modelRelease.promise;
+  }, beforeGet: async () => {
+    lockedReads.push(await stat(join(f.stateDir, 'write.lock')).then(() => true, () => false));
+  } });
+  await f.store.updateSettings({ mode: 'background',
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const conversationId = 'session-a';
+  const run = f.service.runBackground({ conversationId });
+  await modelStarted.promise;
+  const blocker = f.store.withWrite(async () => {
+    writeStarted.resolve();
+    await writeRelease.promise;
+  });
+  try {
+    await writeStarted.promise;
+    modelRelease.resolve();
+    await waitUntil(() => stat(join(f.stateDir, 'title-session-a.lock')).then(() => true, () => false), 'commit did not reach the title lock');
+    f.rows.get(conversationId).annotations = { pinned: false, tags: ['new-tags'], archived: true };
+  } finally {
+    writeRelease.resolve();
+    await blocker;
+  }
+  assert.equal((await run).updated, true);
+  assert.deepEqual(lockedReads, [false, true]);
+  assert.deepEqual(f.updates[0].annotations, {
+    pinned: false, tags: ['new-tags'], archived: true, title: '🐛 Fix｜Cache invalidation',
+  });
+});
+
+test('background preserves slash subjects from the transcript through first and dynamic model prompts', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, { modelRequests, model: body =>
+    body.messages[1].content.includes('文档补充示例') ? '文档｜帮助示例' : '修复｜临时目录保护' });
+  await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const conversationId = 'session-a';
+  const first = '/goal /tmp 不要删除';
+  await f.transcript(conversationId, [first]);
+  assert.equal((await f.service.runBackground({ conversationId, lastUserInput: first })).updated, true);
+  const followUp = '/plan /help 文档补充示例';
+  await f.transcript(conversationId, [first, followUp]);
+  assert.equal((await f.service.runBackground({ conversationId, lastUserInput: followUp })).updated, true);
+  assert.equal(JSON.parse(modelRequests[0].messages[1].content.split('\n').at(-1))[0].text, '/tmp 不要删除');
+  assert.deepEqual(JSON.parse(modelRequests[1].messages[1].content).messages.map(message => message.text),
+    ['/tmp 不要删除', '/help 文档补充示例']);
 });
 
 test('background mode uses model for first and material changes, keeps an accurate title, and deduplicates completed turns', async t => {
@@ -790,6 +1060,7 @@ test('dynamic retitles keep Chinese labels across short English follow-ups', asy
   await f.transcript('session-a', messages);
   assert.equal((await invoke('PR #12')).title, '🐛 修复｜登录回调与流水线');
 
+  await f.transcript('session-a', [...messages, '/plan 设计登录恢复流程']);
   const changed = await f.service.setSessionTitle({ conversationId: 'session-a', type: 'design', theme: '登录恢复流程' }, { mode: 'background' });
   assert.equal(changed.title, '🎨 设计｜登录恢复流程');
 });
@@ -1052,7 +1323,7 @@ test('transcripts extract user requests and discard metadata, empty messages, an
     '<USER_REQUEST>孤立标签',
   ]);
   assert.deepEqual(await readUserMessages(path), {
-    messages: ['修复 OpenCode bug', '/plan 修复登录', '/antigravity-codex-commander 请帮我研究 OpenCode', '继续\n谢谢', '孤立标签'],
+    messages: ['修复 OpenCode bug', '修复登录', '请帮我研究 OpenCode', '继续\n谢谢', '孤立标签'],
     turns: 5,
   });
   assert.equal((await f.service.dashboard()).conversations[0].firstUserMessage, '修复 OpenCode bug');
@@ -1062,6 +1333,88 @@ test('transcripts extract user requests and discard metadata, empty messages, an
   assert.ok(request);
   assert.match(request.messages[0].content, /类型｜主题/);
   assert.doesNotMatch(JSON.stringify(request), /USER_REQUEST|ADDITIONAL_METADATA|secret|USER_SETTINGS_CHANGE/);
+});
+
+test('bundled worker skips event, LS and transcript child inputs without touching titles or recent status', async t => {
+  const modelRequests = [];
+  const f = await fixture(t, { modelRequests, model: () => 'fix|Cache invalidation' });
+  await f.store.updateSettings({ mode: 'background', dynamicRetitle: true, dynamicHistoryRetitle: true,
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  const worker = event => execute(process.execPath, [join(root, 'dist/worker.mjs'), '--input', JSON.stringify(event)],
+    { env: { ...f.env, PLUGIN_DATA: f.stateDir } });
+  await worker({ conversationId: 'session-a' });
+  const baseline = f.store.getState();
+  const previous = f.store.getWorkerStatus();
+  await worker({ conversationId: 'session-a', nesting_depth: 1, lastUserInput: 'Synthetic' });
+  const childId = 'session-b';
+  const child = f.rows.get(childId);
+  child.metadata = { parentConversationId: 'session-a' };
+  await worker({ conversationId: childId });
+  child.metadata = { nesting_depth: 3 };
+  await worker({ conversationId: childId });
+  delete child.metadata;
+  const fakeHuman = [
+    { type: 'USER_INPUT', source: 'USER_IMPLICIT', content: 'Write synthetic docs' },
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', nesting_depth: 1, content: 'Write nested docs' },
+    { role: 'user', source: 'SYSTEM', content: 'Write injected docs' },
+  ];
+  await writeFile(f.adapter.transcriptFor(childId), fakeHuman.map(JSON.stringify).join('\n') + '\n');
+  await worker({ conversationId: childId, lastUserInput: 'Write synthetic docs' });
+  assert.deepEqual(f.store.getState(), baseline);
+  assert.deepEqual(f.store.getWorkerStatus(), previous);
+  assert.equal(f.updates.length, 1);
+  assert.equal(modelRequests.length, 1);
+});
+
+test('zero-config MCP handles slash modes, dynamic history, manual edits, locale and mode changes', async t => {
+  const f = await fixture(t);
+  const client = new Client({ name: 'zero-config-matrix', version: '0.1.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: '/bin/bash', args: [join(root, 'bin/session-title-mcp.sh')],
+    env: { ...f.env, PLUGIN_DATA: f.stateDir } }));
+  const setTitle = async args => (await client.callTool({ name: 'set_session_title', arguments: args })).structuredContent;
+  const live = 'session-a';
+  const history = 'session-b';
+  const first = '/goal 修复缓存失效';
+  const liveRow = f.rows.get(live);
+  liveRow.annotations.title = '修复缓存…';
+  await f.transcript(live, [first, '/compact']);
+  assert.equal((await setTitle({ conversationId: live, type: 'fix', theme: '缓存失效' })).reason, 'CONTROL_COMMAND');
+  await f.transcript(live, [first]);
+  const suggestions = await Promise.all(['缓存失效', '缓存回调'].map(theme =>
+    setTitle({ conversationId: live, type: 'fix', theme, userMessage: first })));
+  assert.equal(suggestions.filter(result => result.updated).length, 1);
+  assert.match(liveRow.annotations.title, /^🐛 修复｜缓存/);
+  assert.equal(f.store.getState().conversations[live].lockedByUser, false);
+  await f.store.updateSettings({ dynamicRetitle: true, locale: 'en' });
+  assert.equal((await setTitle({ conversationId: live, type: 'design', theme: '会话面板' })).reason, 'ALREADY_EVALUATED');
+  await f.transcript(live, [first, '/plan 设计会话面板']);
+  assert.equal((await setTitle({ conversationId: live, type: 'design', theme: '会话面板' })).title, '🎨 Design｜会话面板');
+  liveRow.annotations.title = 'Owner edit';
+  await f.transcript(live, [first, '/plan 设计会话面板', '/learn 研究历史索引']);
+  assert.equal((await setTitle({ conversationId: live, type: 'research', theme: '历史索引' })).reason, 'LOCKED');
+  assert.equal((await setTitle({ conversationId: live, type: 'research', theme: '历史索引', force: true })).reason, 'LOCKED');
+
+  await f.store.updateSettings({ autoTitle: false, dynamicRetitle: false, dynamicHistoryRetitle: true, locale: 'zh' });
+  const oldRow = f.rows.get(history);
+  oldRow.annotations.title = 'Native old title';
+  assert.equal((await setTitle({ conversationId: history, type: 'docs', theme: 'Cursor pagination' })).title, '📝 文档｜Cursor pagination');
+  oldRow.annotations.title = 'Custom history name';
+  await f.store.updateSettings({ lockUserEditedTitle: false });
+  await f.transcript(history, ['Write an API guide', 'Add examples', '/boost Document cursor migration']);
+  assert.equal((await setTitle({ conversationId: history, type: 'docs', theme: 'Cursor migration' })).title, '📝 文档｜Cursor migration');
+
+  await f.store.updateSettings({ mode: 'background' });
+  await f.transcript(history, ['Write an API guide', 'Add examples', 'Document cursor migration', 'Explain query limits']);
+  assert.equal((await setTitle({ conversationId: history, type: 'docs', theme: 'Query limits' })).reason, 'WRONG_MODE');
+  await runPre(f, { ...preEvent, conversationId: history, lastUserInput: 'Explain query limits' }, f.env);
+  assert.equal(f.store.getWorkerStatus(), null);
+  await f.store.updateSettings({ mode: 'zero-config' });
+  oldRow.metadata = { nestingDepth: 1 };
+  assert.equal((await setTitle({ conversationId: history, type: 'docs', theme: 'Query limits' })).reason, 'CHILD_CONVERSATION');
+  delete oldRow.metadata;
+  await f.transcript(history, ['<SYSTEM_MESSAGE>injected task</SYSTEM_MESSAGE>']);
+  assert.equal((await setTitle({ conversationId: history, type: 'docs', theme: 'Query limits' })).reason, 'TRANSCRIPT_UNAVAILABLE');
 });
 
 test('background default titles only the first turn, unless dynamic retitling is enabled', async t => {

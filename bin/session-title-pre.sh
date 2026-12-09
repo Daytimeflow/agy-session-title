@@ -23,6 +23,7 @@ run_pre() {
   export PLUGIN_ROOT
   source "${PLUGIN_ROOT}/bin/find-node.sh" || return 1
   find_node || return 1
+  export PATH="${node_binary%/*}:${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin${HOME:+:$HOME/.local/bin}"
   "$node_binary" "${PLUGIN_ROOT}/dist/hook.mjs" --pre
 }
 

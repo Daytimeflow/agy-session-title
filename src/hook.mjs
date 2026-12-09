@@ -1,80 +1,91 @@
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './entry.mjs';
+import { isAbortedStop, isBusyStop, isChildConversation, isControlOnlyMessage } from './core/conversation-input.mjs';
+import { assertConversationId, createStore, recordFor } from './core/store.mjs';
+import { PRE_INVOCATION_LOCK_TIMEOUT_MS, preInvocation } from './pre-invocation.mjs';
 import { readStopInput } from './stop-input.mjs';
 
-function smallJson(dir, name, cap) {
-  try {
-    const path = join(dir, name);
-    const info = statSync(path);
-    if (info.isFile() && info.size <= cap) return JSON.parse(readFileSync(path, 'utf8'));
-  } catch { /* Unavailable data is handled by the worker or defaults. */ }
-}
-
-async function onStop() {
-  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
-  if (AGY_SESSION_TITLE_HOOK === '1' || !dir) return;
-  // Refresh the write bridge independently of the title generation mode.
-  if (ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN) {
-    const { spawn } = await import('node:child_process');
-    const bridge = spawn(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), '--cache-ls'], {
-      detached: true, stdio: 'ignore', env: { ...process.env, AGY_SESSION_TITLE_HOOK: '1' },
-    });
-    bridge.on('error', () => {});
-    bridge.unref();
-  }
-  const settings = smallJson(dir, 'settings.json', 16 * 1024);
-  if (settings?.mode !== 'background' || settings.enabled === false) return;
-  if (settings.autoTitle === false && settings.dynamicRetitle === false && !settings.dynamicHistoryRetitle) return;
-  const event = await readStopInput(process.stdin);
-  const id = event?.conversationId ?? event?.conversation_id ?? event?.session_id;
-  const path = event?.transcriptPath ?? event?.transcript_path;
-  if (typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)
-    || event.continuationActive || event.continuation_active
-    || event.fullyIdle === false || ['ERROR', 'USER_CANCELED'].includes(String(event.terminationReason).toUpperCase())) return;
-  if (typeof event.lastUserInput === 'string') {
-    // Keep the command check local so the hook stays independent of the adapter bundle.
-    const requests = [...event.lastUserInput.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
-    const text = (requests.length ? requests.map(match => match[1]).join('\n') : event.lastUserInput).trim();
-    if (!text
-      || /^\/(?:compact|clear|reset|new|help|status|cost|context|history|model|undo|exit|quit)(?:\s|$)/i.test(text)
-      || /^\/[A-Za-z0-9_.:-]+(?:\s+\/[A-Za-z0-9_.:-]+)*$/.test(text)) return;
-  }
-  const records = smallJson(dir, 'state.json', 64 * 1024)?.conversations;
-  const record = records && Object.hasOwn(records, id) ? records[id] : undefined;
-  const allowDynamic = settings.dynamicRetitle || (Boolean(record?.historical) && settings.dynamicHistoryRetitle);
-  if (!record?.pending && (record?.lockedByUser || (record?.generatedTitle && !allowDynamic)
-    || (!record?.generatedTitle && settings.autoTitle === false && !settings.dynamicHistoryRetitle))) return;
-  const input = { conversationId: id };
-  if (typeof path === 'string' && path.length < 4096) input.transcriptPath = path;
-  if (typeof event.lastUserInput === 'string') input.lastUserInput = event.lastUserInput;
-  const { spawn } = await import('node:child_process');
-  const worker = spawn(process.execPath, [fileURLToPath(new URL('./worker.mjs', import.meta.url))], {
+function launch(entry, args = [], input) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL(entry, import.meta.url)), ...args], {
     detached: true,
-    stdio: ['pipe', 'ignore', 'ignore'],
+    stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'],
     env: { ...process.env, AGY_SESSION_TITLE_HOOK: '1' },
   });
-  worker.on('error', () => {});
-  worker.stdin.on('error', () => {});
-  worker.stdin.end(JSON.stringify(input));
-  worker.unref();
+  child.on('error', () => {});
+  if (input) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(input));
+  }
+  child.unref();
 }
 
-async function onPre() {
-  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
-  if (AGY_SESSION_TITLE_HOOK === '1' || !PLUGIN_DATA || (ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN)) return;
-  if (smallJson(PLUGIN_DATA, 'settings.json', 16 * 1024)?.enabled === false) return;
-  // Reuse the CLI bundle so Stop keeps its lightweight entry point.
-  const { preInvocation } = await import(new URL('./cli.mjs', import.meta.url));
-  return preInvocation(PLUGIN_DATA);
+function workerInput(event) {
+  if (!event || isChildConversation(event)) return;
+  const lastUserInput = event.lastUserInput ?? event.last_user_input;
+  if (typeof lastUserInput === 'string' && isControlOnlyMessage(lastUserInput)) return;
+  const path = event.transcriptPath ?? event.transcript_path;
+  return {
+    conversationId: assertConversationId(event.conversationId ?? event.conversation_id ?? event.session_id),
+    ...(typeof path === 'string' && path.length < 4096 && { transcriptPath: path }),
+    ...(typeof lastUserInput === 'string' && { lastUserInput }),
+  };
+}
+
+async function onStop(store, hasHostBridge) {
+  // Keep bridge refresh independent of naming settings and skip nested events.
+  let settings;
+  try { settings = store.getSettings(); } catch { /* A valid host bridge can still be refreshed. */ }
+  const background = settings?.enabled && settings.mode === 'background'
+    && (settings.autoTitle || settings.dynamicRetitle || settings.dynamicHistoryRetitle);
+  if (!background && !hasHostBridge) return;
+  const event = await readStopInput(process.stdin);
+  if (isChildConversation(event)) return;
+  if (hasHostBridge) launch('./cli.mjs', ['--cache-ls']);
+  if (!background || !event || isAbortedStop(event)) return;
+  const input = workerInput(event);
+  if (!input) return;
+  const record = recordFor(store.getState(), input.conversationId);
+  if (record?.lockedByUser) return;
+  const busy = isBusyStop(event);
+  if (record?.generatedTitle || record?.source === 'restore') {
+    const dynamic = settings.dynamicRetitle || ((record.historical || record.source === 'restore') && settings.dynamicHistoryRetitle);
+    if (busy || (!dynamic && !record.pending)) return;
+  } else if (!record?.pending && !settings.autoTitle && !settings.dynamicHistoryRetitle && (busy || !settings.dynamicRetitle)) return;
+  // The worker also checks the live title. Local state may predate a host write or another hook.
+  launch('./worker.mjs', [], busy ? { ...input, fullyIdle: false } : input);
+}
+
+async function onPre(store, dir, hasHostBridge) {
+  const settings = store.getSettings();
+  if (!settings.enabled) return;
+  let input;
+  const getEvent = () => input ??= readStopInput(process.stdin);
+  const bridge = hasHostBridge ? { ready: true } : await preInvocation(dir, store, getEvent);
+  if (bridge?.ready && settings.mode === 'background' && settings.autoTitle) {
+    const event = await getEvent();
+    const details = workerInput(event);
+    if (!details) return;
+    const record = recordFor(store.getState(), details.conversationId);
+    if (!record?.lockedByUser && !record?.generatedTitle && record?.source !== 'restore'
+      && !record?.historical && await store.claimFirstTitleAttempt(details.conversationId,
+        { lockTimeoutMs: PRE_INVOCATION_LOCK_TIMEOUT_MS })) {
+      launch('./worker.mjs', [], { ...details, firstOnly: true });
+    }
+  }
+  return bridge?.response;
 }
 
 if (isMain(import.meta.url)) {
   let result;
   try {
-    if (process.argv[2] === '--pre') result = await onPre();
-    else await onStop();
+    const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
+    if (AGY_SESSION_TITLE_HOOK !== '1' && dir) {
+      const store = createStore(dir);
+      const hasHostBridge = Boolean(ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN);
+      if (process.argv[2] === '--pre') result = await onPre(store, dir, hasHostBridge);
+      else await onStop(store, hasHostBridge);
+    }
   } catch { /* Hooks always allow the host to proceed. */ }
   process.stdout.write(JSON.stringify(result ?? {}) + '\n');
 }

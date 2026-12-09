@@ -6,6 +6,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { PluginError, assertConversationId, isLoopbackHost } from './store.mjs';
+import { analyzeHumanInput, isChildConversation } from './conversation-input.mjs';
+
+export { extractHumanMessageText, isControlOnlyMessage } from './conversation-input.mjs';
 
 const run = promisify(execFile);
 const routes = [
@@ -50,7 +53,9 @@ function normalizeConversation(raw, fallbackId) {
     nativeTitle,
     annotations,
     updatedAt: value.state?.updateTime ?? value.metadata?.updateTime ?? value.updatedAt ?? '',
-    parentConversationId: value.metadata?.parentConversationId ?? value.parentConversationId ?? '',
+    parentConversationId: value.metadata?.parentConversationId || value.metadata?.parent_conversation_id
+      || value.parentConversationId || value.parent_conversation_id || '',
+    nested: isChildConversation(value),
   };
 }
 
@@ -61,26 +66,12 @@ export function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
   return join(homedir(), '.gemini', cli ? 'antigravity-cli' : 'antigravity');
 }
 
-export function extractHumanMessageText(raw) {
-  if (typeof raw !== 'string') return '';
-  const requests = [...raw.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
-  const text = requests.length ? requests.map(match => match[1]).join('\n') : raw;
-  return text.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<\/?USER_REQUEST\s*>/gi, '').trim();
-}
-
 export function normalizeMessageWhitespace(text = '') {
   return text.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
 }
 
-export function isControlOnlyMessage(raw) {
-  const text = extractHumanMessageText(raw);
-  return !text
-    || /^\/(?:compact|clear|reset|new|help|status|cost|context|history|model|undo|exit|quit)(?:\s|$)/i.test(text)
-    || /^\/[A-Za-z0-9_.:-]+(?:\s+\/[A-Za-z0-9_.:-]+)*$/.test(text);
-}
-
-export async function readUserMessages(transcriptPath, { firstOnly = false, signal } = {}) {
+const humanSources = new Set(['USER', 'USER_EXPLICIT']);
+export async function readUserMessages(transcriptPath, { firstOnly = false, keepOriginal = false, signal } = {}) {
   if (!transcriptPath) return { messages: [], turns: 0 };
   const path = transcriptPath.startsWith('~/') ? join(homedir(), transcriptPath.slice(2)) : transcriptPath;
   if (!isAbsolute(path)) return { messages: [], turns: 0 };
@@ -88,6 +79,7 @@ export async function readUserMessages(transcriptPath, { firstOnly = false, sign
   const messages = [];
   let turns = 0;
   let firstCreatedAt;
+  let lastInputWasControl = false;
   try {
     // A missing transcript is expected for some new, remote, and archived conversations.
     if (!(await stat(path)).isFile()) return { messages, turns };
@@ -97,21 +89,30 @@ export async function readUserMessages(transcriptPath, { firstOnly = false, sign
       let row;
       try { row = JSON.parse(line); } catch { continue; }
       if (!row || !(row.type === 'USER_INPUT' || row.role === 'user' || row.message?.role === 'user')) continue;
+      const source = row.source ?? row.metadata?.source ?? row.message?.source;
+      if (isChildConversation(row) || isChildConversation(row.message)
+        || (source != null && !humanSources.has(source))) continue;
       const content = row.content ?? row.text ?? row.message?.content;
       const value = Array.isArray(content)
         ? content.filter(part => ['text', 'input_text'].includes(part?.type)).map(part => part.text).filter(Boolean).join('\n')
         : content;
-      const clean = extractHumanMessageText(value);
-      if (!clean || isControlOnlyMessage(clean)) continue;
+      const { text: clean, controlOnly } = analyzeHumanInput(value);
+      if (!clean) {
+        if (controlOnly) lastInputWasControl = true;
+        continue;
+      }
+      lastInputWasControl = false;
       if (turns === 0 && typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))) {
         firstCreatedAt = row.created_at;
       }
       turns += 1;
       if (messages.length === 8) messages.splice(1, 1);
-      messages.push(clean);
+      // Model prompts perform their own extraction. Keep the original input there
+      // so a slash-prefixed task subject is never parsed as a fresh command.
+      messages.push(keepOriginal ? value : clean);
       if (firstOnly) break;
     }
-    return { messages, turns, ...(firstCreatedAt && { firstCreatedAt }) };
+    return { messages, turns, ...(firstCreatedAt && { firstCreatedAt }), ...(lastInputWasControl && { lastInputWasControl }) };
   } catch (error) {
     if (['ENOENT', 'EACCES', 'ENOTDIR', 'EPERM'].includes(error.code)) return { messages: [], turns: 0 };
     throw error;
@@ -189,7 +190,7 @@ async function sqliteRows(dbPath, limit) {
   }
 }
 
-export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRoot = localDataRoot(env) } = {}) {
+export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRoot = localDataRoot(env), bridgeLockTimeoutMs } = {}) {
   let healthyRoute;
   let routeOrigin;
 
@@ -203,7 +204,8 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
       return { url: normalizeAddress(cached.address), token: cached.token, cached };
     }
     if (cached) {
-      try { await store.removeBridge(cached, 'LS_BRIDGE_EXPIRED'); } catch { /* Preserve the connection error. */ }
+      try { await store.removeBridge(cached, 'LS_BRIDGE_EXPIRED', { lockTimeoutMs: bridgeLockTimeoutMs }); }
+      catch { /* Preserve the connection error. */ }
       throw bridgeIssue('LS_BRIDGE_EXPIRED');
     }
     const lastFailure = useCache && store?.readBridgeIssue();
@@ -215,7 +217,8 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
       return await requestRaw(method, input, auth, route, signal);
     } catch (error) {
       if (auth.cached && (error.code === 'LS_AUTH_FAILED' || error.connectionRefused)) {
-        try { await store.removeBridge(auth.cached, error.code); } catch { /* Preserve the original connection error. */ }
+        try { await store.removeBridge(auth.cached, error.code, { lockTimeoutMs: bridgeLockTimeoutMs }); }
+        catch { /* Preserve the original connection error. */ }
       }
       throw error;
     }
@@ -288,10 +291,10 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     throw lastError;
   }
 
-  async function call(method, input) {
+  async function call(method, input, signal) {
     const auth = await credentials();
-    if (!healthyRoute || routeOrigin !== auth.url.origin) await listPage(auth, 1);
-    return request(method, input, auth, healthyRoute);
+    if (!healthyRoute || routeOrigin !== auth.url.origin) await listPage(auth, 1, undefined, signal);
+    return request(method, input, auth, healthyRoute, signal);
   }
 
   async function listConversations(limit = 50) {
@@ -307,9 +310,9 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     return rows.slice(0, limit).map(row => normalizeConversation(row));
   }
 
-  async function getConversation(id) {
+  async function getConversation(id, { signal } = {}) {
     assertConversationId(id);
-    const result = normalizeConversation(await call('GetConversation', { conversationId: id }), id);
+    const result = normalizeConversation(await call('GetConversation', { conversationId: id }, signal), id);
     if (result.conversationId !== id) throw new PluginError('LS_RESPONSE_INVALID', 'The server returned a different conversation.');
     return result;
   }

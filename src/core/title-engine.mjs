@@ -1,4 +1,4 @@
-import { extractHumanMessageText } from './agy-adapter.mjs';
+import { extractHumanMessageText } from './conversation-input.mjs';
 
 export const TYPES = Object.freeze({
   feature:  { emoji: '✨', zh: '功能', en: 'Feature' },
@@ -136,7 +136,6 @@ const categoryPatterns = [
 
 export function classifyHeuristic(userMessage = '') {
   const cleaned = extractHumanMessageText(userMessage)
-    .replace(/^\s*(?:\/[\w-]+(?:\s+|$))+/u, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~]/g, '');
   const type = categoryPatterns.find(([, pattern]) => pattern.test(cleaned))?.[0] ?? 'feature';
@@ -146,7 +145,7 @@ export function classifyHeuristic(userMessage = '') {
     .replace(/^(?:(?:你好|您好|请(?:帮我)?|帮我|我想(?:要)?|能否|麻烦|研究一下|看看|please\b|(?:can|could) you\b)[\s，,:：]*)+/i, '')
     .replace(/^(?:修复|修一下|排查|设计|编写|整理|优化|部署|研究|探索|实现|添加|增加|(?:fix|design|write|optimi[sz]e|deploy|research|explore|implement|add|build)\b)\s*/i, '')
     .replace(/^(?:the|a|an)\s+/i, '');
-  const theme = compactMessage(isRedundantTheme(type, specific) ? compact : specific);
+  const theme = compactMessage((isRedundantTheme(type, specific) ? compact : specific).replace(/^\//, ''));
   return { type, theme, source: 'heuristic' };
 }
 

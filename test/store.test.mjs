@@ -99,7 +99,12 @@ test('automatic mode policies distinguish first turn, resumed history, and track
   assert.equal(evaluate({}, { turns: 2, record: { autoTitlePending: true } }), undefined);
   assert.equal(evaluate({}, { turns: 2, activeSession: true }), undefined);
   assert.equal(evaluate({ autoTitle: false }, { turns: 2, activeSession: true }), 'AUTO_TITLE_DISABLED');
-  assert.equal(evaluate({}, { turns: 2, activeSession: true, formatted: true }), 'HISTORY_DISABLED');
+  assert.equal(evaluate({}, { turns: 2, activeSession: true, formatted: true }), 'DYNAMIC_DISABLED');
+  assert.equal(evaluate({ dynamicRetitle: true }, { turns: 2, activeSession: true, formatted: true }), undefined);
+  assert.equal(evaluate({ dynamicHistoryRetitle: true }, { turns: 2, formatted: true }), undefined);
+  assert.equal(evaluate({ autoTitle: false, dynamicHistoryRetitle: true }, { turns: 1 }), 'AUTO_TITLE_DISABLED');
+  assert.equal(evaluate({ autoTitle: false, dynamicHistoryRetitle: true }, { turns: 1, record: { historical: true } }), undefined);
+  assert.equal(evaluate({ dynamicHistoryRetitle: true, dynamicRetitle: true }, { turns: 0 }), 'TRANSCRIPT_UNAVAILABLE');
   assert.equal(evaluate({}, { turns: 1, activeSession: true, record: { source: 'restore', autoTitlePending: true } }), 'HISTORY_DISABLED');
   assert.equal(evaluate({ dynamicHistoryRetitle: false }, { reason: 'history' }), 'HISTORY_DISABLED');
   assert.equal(evaluate({ dynamicHistoryRetitle: true }, { turns: 2 }), undefined);
@@ -112,6 +117,49 @@ test('automatic mode policies distinguish first turn, resumed history, and track
   assert.equal(evaluate({ dynamicHistoryRetitle: true }, { record: { generatedTitle: 'Tracked' } }), 'DYNAMIC_DISABLED');
   assert.equal(evaluate({}, { record: { lockedByUser: true }, turns: 1 }), 'LOCKED');
   assert.equal(evaluate({ mode: 'background' }, { turns: 1 }), 'WRONG_MODE');
+});
+
+test('automatic switch matrix honors mode, enable, title origin, locale and existing locks', () => {
+  const bool = [false, true];
+  for (const mode of ['zero-config', 'background']) for (const locale of ['auto', 'zh', 'en']) {
+    for (const enabled of bool) for (const autoTitle of bool) for (const dynamicRetitle of bool) {
+      for (const dynamicHistoryRetitle of bool) for (const lockUserEditedTitle of bool) {
+        const settings = { ...DEFAULT_SETTINGS, mode, locale, enabled, autoTitle, dynamicRetitle, dynamicHistoryRetitle, lockUserEditedTitle };
+        const cases = [
+          [{ turns: 0 }, false],
+          [{ turns: 1 }, autoTitle],
+          [{ turns: 3, activeSession: true }, autoTitle],
+          [{ turns: 3 }, dynamicHistoryRetitle],
+          [{ turns: 3, record: { generatedTitle: 'Plugin title' } }, dynamicRetitle],
+          [{ turns: 3, record: { generatedTitle: 'Plugin title', historical: true } }, dynamicRetitle || dynamicHistoryRetitle],
+          [{ turns: 3, record: { generatedTitle: 'Plugin title', lockedByUser: true } }, false],
+        ];
+        for (const [input, expected] of cases) {
+          const parameters = { settings, ...input };
+          assert.equal(!automaticPolicy({ ...parameters, mode }), Boolean(enabled && expected), JSON.stringify(parameters));
+          assert.ok(automaticPolicy({ ...parameters, mode: mode === 'background' ? 'zero-config' : 'background' }));
+        }
+      }
+    }
+  }
+});
+
+test('first-title cooldown is atomic, expires independently and never changes title state', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-first-title-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let time = 1_000_000;
+  const store = createStore(dir, {}, { clock: () => time });
+  const claims = await Promise.all(Array.from({ length: 8 }, () => store.claimFirstTitleAttempt('session-a')));
+  assert.equal(claims.filter(Boolean).length, 1);
+  time += 500;
+  assert.equal(await store.claimFirstTitleAttempt('session-b'), true);
+  time += 59_499;
+  assert.equal(await store.claimFirstTitleAttempt('session-a'), false);
+  time += 1;
+  assert.equal(await store.claimFirstTitleAttempt('session-a'), true);
+  assert.equal(await store.claimFirstTitleAttempt('session-b'), false);
+  assert.equal(existsSync(join(dir, 'state.json')), false);
+  assert.equal(statSync(join(dir, 'first-title-attempts.json')).mode & 0o777, 0o600);
 });
 
 test('tracking starts at the earliest valid non-historical record when upgrading state', t => {
@@ -158,6 +206,7 @@ test('observing a manual annotation pins a generated title and allows native sum
   const explicitlyRestored = { ...native, annotationTitle: native.nativeTitle };
   assert.equal(observeTitle(record, explicitlyRestored, DEFAULT_SETTINGS).lockedByUser, true);
   assert.equal(observeTitle(undefined, explicitlyRestored, DEFAULT_SETTINGS), undefined);
+  assert.equal(observeTitle({ autoTitlePending: true }, explicitlyRestored, DEFAULT_SETTINGS).lockedByUser, false);
   assert.equal(observeTitle({ ...record, acknowledgedTitle: native.title }, explicitlyRestored, DEFAULT_SETTINGS).lockedByUser, false);
   assert.equal(observeTitle(record, manuallyEdited, { ...DEFAULT_SETTINGS, lockUserEditedTitle: false }).lockedByUser, false);
   assert.equal(observeTitle({ ...record, acknowledgedTitle: 'My name' }, manuallyEdited, DEFAULT_SETTINGS).lockedByUser, false);

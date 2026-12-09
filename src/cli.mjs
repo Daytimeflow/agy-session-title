@@ -8,8 +8,6 @@ import { createStore, dataDirectory, errorDetails, PluginError } from './core/st
 import { createTitleService } from './core/title-service.mjs';
 import { isMain } from './entry.mjs';
 
-export { preInvocation } from './pre-invocation.mjs';
-
 const boolean = { type: 'boolean' };
 const string = { type: 'string' };
 const commands = ['status', 'set', 'preview-history', 'apply-history', 'rollback', 'get-settings', 'set-settings', 'cache-ls'];

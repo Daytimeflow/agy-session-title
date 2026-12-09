@@ -15,7 +15,7 @@ The types are feature, design, fix, optimize, release, explore, docs, and
 research. An existing lock must be explicitly unlocked in the panel first.
 A manual rename pins the title.
 
-In Session Title v0.3.0, use **Policy & Switches** / **策略与开关** to change `enabled`, `autoTitle`, `dynamicRetitle`,
+Use **Policy & Switches** / **策略与开关** to change `enabled`, `autoTitle`, `dynamicRetitle`,
 `dynamicHistoryRetitle`, and `lockUserEditedTitle`. Choose `zero-config` for
 main-conversation naming or `background` for the detached worker. Configure a
 base URL, model, and API key environment variable for OpenAI-compatible

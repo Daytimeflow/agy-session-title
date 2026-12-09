@@ -5078,7 +5078,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve3) {
+function isRecursive(inst, stack, resolve2) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -5088,7 +5088,7 @@ function isRecursive(inst, stack, resolve3) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve3);
+      const answer = isRecursive(child, stack, resolve2);
       if (answer > result)
         result = answer;
     }
@@ -5099,7 +5099,7 @@ function isRecursive(inst, stack, resolve3) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve3) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -5163,7 +5163,7 @@ function isRecursive(inst, stack, resolve3) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve3 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -19886,11 +19886,11 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
   const secretPath = path("secrets.json");
   const bridgePath = path("ls_bridge.json");
   const bridgeHintPath = path("bridge-hint.json");
-  async function withLock(task, lockName = "write.lock") {
+  async function withLock(task, lockName = "write.lock", waitMs = 2500) {
     mkdirSync(dir, { recursive: true, mode: 448 });
     const lock = path(lockName);
     const claim2 = path(`claim-${randomUUID()}.tmp`);
-    const deadline = Date.now() + 2500;
+    const deadline = Date.now() + waitMs;
     let acquired = false;
     try {
       writeFileSync(claim2, String(process.pid), { mode: 384, flag: "wx" });
@@ -19901,6 +19901,7 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
         } catch (error62) {
           if (error62.code !== "EEXIST") throw error62;
           removeAbandonedLock(lock);
+          if (waitMs === 0) return;
           if (Date.now() >= deadline) throw new PluginError("STORE_BUSY", "Another title operation is writing. Refresh and try again.");
           await delay(25);
         }
@@ -19912,6 +19913,14 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
     }
   }
   const withWrite = (task) => withLock(task);
+  async function withHookLock(task, lockName, lockTimeoutMs) {
+    try {
+      return await withLock(task, lockName, lockTimeoutMs);
+    } catch (error62) {
+      if (lockTimeoutMs === void 0 || error62.code !== "STORE_BUSY") throw error62;
+      return false;
+    }
+  }
   function getSettings() {
     return { ...DEFAULT_SETTINGS, ...parseSettingsPatch(readJson(path("settings.json"), {})) };
   }
@@ -20003,6 +20012,17 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
     getTrackingSince,
     withTitleLock: (id, task) => withLock(task, `title-${assertConversationId(id)}.lock`),
     withBatchLock: (task) => withLock(task, "batch.lock"),
+    // Stop can retry after a PreInvocation attempt finishes without racing its model call or write.
+    withBackgroundLock: (id, firstOnly, task) => withLock(task, `background-${assertConversationId(id)}.lock`, firstOnly ? 0 : 5e4),
+    claimFirstTitleAttempt: (id, { lockTimeoutMs = 0 } = {}) => withHookLock(() => {
+      assertConversationId(id);
+      const filename = path("first-title-attempts.json");
+      const timestamp = clock();
+      const attempts = Object.fromEntries(Object.entries(readJson(filename, {})).filter(([, at]) => Number.isFinite(at) && at <= timestamp && timestamp - at < 6e4));
+      if (Object.hasOwn(attempts, id)) return false;
+      writeJson(filename, { ...attempts, [id]: timestamp });
+      return true;
+    }, "first-title-attempts.lock", lockTimeoutMs),
     getWorkerStatus,
     saveWorkerStatus,
     saveState,
@@ -20022,14 +20042,14 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
       } catch {
       }
     }, "bridge.lock"),
-    removeBridge: (value, code) => withLock(() => {
+    removeBridge: (value, code, { lockTimeoutMs } = {}) => withHookLock(() => {
       const current = readJson(bridgePath, void 0, true);
       if (current && current.address === value.address && current.token === value.token && current.checkedAt === value.checkedAt) {
         unlinkSync(bridgePath);
         if (code) writeJson(bridgeHintPath, { ...readJson(bridgeHintPath, {}, true), lastFailure: code });
       }
-    }, "bridge.lock"),
-    claimBridgeHint: (conversationId) => withLock(() => {
+    }, "bridge.lock", lockTimeoutMs),
+    claimBridgeHint: (conversationId, { lockTimeoutMs } = {}) => withHookLock(() => {
       if (readJson(bridgePath, void 0, true)) return false;
       const hint = readJson(bridgeHintPath, {}, true);
       const now2 = clock();
@@ -20047,7 +20067,7 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
         hintedAt: now2
       });
       return true;
-    }, "bridge.lock")
+    }, "bridge.lock", lockTimeoutMs)
   };
 }
 function recordFor(state, id) {
@@ -20065,16 +20085,70 @@ function automaticPolicy({ settings, record: record2, formatted, turns, reason, 
   if (record2?.lockedByUser) return "LOCKED";
   if (!settings.enabled) return "DISABLED";
   if (settings.mode !== mode) return "WRONG_MODE";
+  if (turns === 0) return "TRANSCRIPT_UNAVAILABLE";
   if (reason === "history") return settings.dynamicHistoryRetitle ? void 0 : "HISTORY_DISABLED";
-  if (record2?.generatedTitle) {
-    if (record2.historical) return settings.dynamicHistoryRetitle || settings.dynamicRetitle ? void 0 : "HISTORY_DISABLED";
+  if (record2?.generatedTitle || formatted) {
+    if (record2?.historical) return settings.dynamicHistoryRetitle || settings.dynamicRetitle ? void 0 : "HISTORY_DISABLED";
+    if (!record2?.generatedTitle && !activeSession && turns !== 1) {
+      return settings.dynamicHistoryRetitle ? void 0 : "HISTORY_DISABLED";
+    }
     return settings.dynamicRetitle ? void 0 : "DYNAMIC_DISABLED";
   }
-  if (!formatted && record2?.source !== "restore" && (turns === 1 || record2?.autoTitlePending || activeSession)) {
+  if (record2?.source !== "restore" && !record2?.historical && (turns === 1 || record2?.autoTitlePending || activeSession)) {
     return settings.autoTitle ? void 0 : "AUTO_TITLE_DISABLED";
   }
   if (!settings.dynamicHistoryRetitle) return "HISTORY_DISABLED";
-  if (formatted && !settings.dynamicRetitle) return "DYNAMIC_DISABLED";
+}
+
+// src/core/conversation-input.mjs
+var slashPrefix = /^\/([A-Za-z0-9_.:-]+)(?=\s|$)/;
+var controlCommands = /* @__PURE__ */ new Set([
+  "compact",
+  "clear",
+  "reset",
+  "new",
+  "help",
+  "status",
+  "cost",
+  "context",
+  "history",
+  "model",
+  "undo",
+  "exit",
+  "quit"
+]);
+var taskCommands = /* @__PURE__ */ new Set(["goal", "plan", "boost", "teamwork", "swarm", "grill-me", "learn", "review"]);
+function analyzeHumanInput(raw) {
+  if (typeof raw !== "string") return { text: "", controlOnly: false };
+  const visible = raw.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const requests = [...visible.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
+  const parts = (requests.length ? requests.map((match) => match[1]) : [visible]).map((part) => part.replace(/<\/?USER_REQUEST\s*>/gi, "").trim());
+  const text = parts.map((part) => {
+    const first = slashPrefix.exec(part);
+    if (!first) return part;
+    if (controlCommands.has(first[1].toLowerCase())) return "";
+    let body = part.slice(first[0].length).trimStart();
+    for (let prefix; (prefix = slashPrefix.exec(body)) && taskCommands.has(prefix[1].toLowerCase()); ) {
+      body = body.slice(prefix[0].length).trimStart();
+    }
+    const bareCommand = /^\/([A-Za-z0-9_.:-]+)$/.exec(body);
+    if (bareCommand && controlCommands.has(bareCommand[1].toLowerCase())) return "";
+    return body;
+  }).filter(Boolean).join("\n");
+  return { text, controlOnly: !text && parts.some((part) => slashPrefix.test(part)) };
+}
+var extractHumanMessageText = (raw) => analyzeHumanInput(raw).text;
+var isControlOnlyMessage = (raw) => !extractHumanMessageText(raw);
+function isChildConversation(value) {
+  return [value, value?.metadata].some((item) => item && Boolean(
+    item.parentConversationId || item.parent_conversation_id || item.nested === true || item.nestingDepth > 0 || item.nesting_depth > 0
+  ));
+}
+function isBusyStop(event) {
+  return Boolean(event.continuationActive || event.continuation_active || event.fullyIdle === false || event.fully_idle === false);
+}
+function isAbortedStop(event) {
+  return ["ERROR", "USER_CANCELED"].includes(String(event.terminationReason ?? event.termination_reason).toUpperCase());
 }
 
 // src/core/agy-adapter.mjs
@@ -20118,7 +20192,8 @@ function normalizeConversation(raw, fallbackId) {
     nativeTitle,
     annotations,
     updatedAt: value.state?.updateTime ?? value.metadata?.updateTime ?? value.updatedAt ?? "",
-    parentConversationId: value.metadata?.parentConversationId ?? value.parentConversationId ?? ""
+    parentConversationId: value.metadata?.parentConversationId || value.metadata?.parent_conversation_id || value.parentConversationId || value.parent_conversation_id || "",
+    nested: isChildConversation(value)
   };
 }
 function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
@@ -20127,26 +20202,18 @@ function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
   if (env.ANTIGRAVITY_APP_DATA_DIR && isAbsolute(env.ANTIGRAVITY_APP_DATA_DIR)) return env.ANTIGRAVITY_APP_DATA_DIR;
   return join2(homedir2(), ".gemini", cli ? "antigravity-cli" : "antigravity");
 }
-function extractHumanMessageText(raw) {
-  if (typeof raw !== "string") return "";
-  const requests = [...raw.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
-  const text = requests.length ? requests.map((match) => match[1]).join("\n") : raw;
-  return text.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "").replace(/<\/?USER_REQUEST\s*>/gi, "").trim();
-}
 function normalizeMessageWhitespace(text = "") {
   return text.replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
 }
-function isControlOnlyMessage(raw) {
-  const text = extractHumanMessageText(raw);
-  return !text || /^\/(?:compact|clear|reset|new|help|status|cost|context|history|model|undo|exit|quit)(?:\s|$)/i.test(text) || /^\/[A-Za-z0-9_.:-]+(?:\s+\/[A-Za-z0-9_.:-]+)*$/.test(text);
-}
-async function readUserMessages(transcriptPath, { firstOnly = false, signal } = {}) {
+var humanSources = /* @__PURE__ */ new Set(["USER", "USER_EXPLICIT"]);
+async function readUserMessages(transcriptPath, { firstOnly = false, keepOriginal = false, signal } = {}) {
   if (!transcriptPath) return { messages: [], turns: 0 };
   const path = transcriptPath.startsWith("~/") ? join2(homedir2(), transcriptPath.slice(2)) : transcriptPath;
   if (!isAbsolute(path)) return { messages: [], turns: 0 };
   const messages = [];
   let turns = 0;
   let firstCreatedAt;
+  let lastInputWasControl = false;
   try {
     if (!(await stat(path)).isFile()) return { messages, turns };
     signal?.throwIfAborted();
@@ -20159,19 +20226,25 @@ async function readUserMessages(transcriptPath, { firstOnly = false, signal } = 
         continue;
       }
       if (!row || !(row.type === "USER_INPUT" || row.role === "user" || row.message?.role === "user")) continue;
+      const source = row.source ?? row.metadata?.source ?? row.message?.source;
+      if (isChildConversation(row) || isChildConversation(row.message) || source != null && !humanSources.has(source)) continue;
       const content = row.content ?? row.text ?? row.message?.content;
       const value = Array.isArray(content) ? content.filter((part) => ["text", "input_text"].includes(part?.type)).map((part) => part.text).filter(Boolean).join("\n") : content;
-      const clean = extractHumanMessageText(value);
-      if (!clean || isControlOnlyMessage(clean)) continue;
+      const { text: clean, controlOnly } = analyzeHumanInput(value);
+      if (!clean) {
+        if (controlOnly) lastInputWasControl = true;
+        continue;
+      }
+      lastInputWasControl = false;
       if (turns === 0 && typeof row.created_at === "string" && Number.isFinite(Date.parse(row.created_at))) {
         firstCreatedAt = row.created_at;
       }
       turns += 1;
       if (messages.length === 8) messages.splice(1, 1);
-      messages.push(clean);
+      messages.push(keepOriginal ? value : clean);
       if (firstOnly) break;
     }
-    return { messages, turns, ...firstCreatedAt && { firstCreatedAt } };
+    return { messages, turns, ...firstCreatedAt && { firstCreatedAt }, ...lastInputWasControl && { lastInputWasControl } };
   } catch (error62) {
     if (["ENOENT", "EACCES", "ENOTDIR", "EPERM"].includes(error62.code)) return { messages: [], turns: 0 };
     throw error62;
@@ -20249,7 +20322,7 @@ async function sqliteRows(dbPath, limit) {
     return failedIndex("unreadable");
   }
 }
-function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRoot = localDataRoot(env) } = {}) {
+function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRoot = localDataRoot(env), bridgeLockTimeoutMs } = {}) {
   let healthyRoute;
   let routeOrigin;
   async function credentials(useCache = true) {
@@ -20262,7 +20335,7 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     }
     if (cached2) {
       try {
-        await store.removeBridge(cached2, "LS_BRIDGE_EXPIRED");
+        await store.removeBridge(cached2, "LS_BRIDGE_EXPIRED", { lockTimeoutMs: bridgeLockTimeoutMs });
       } catch {
       }
       throw bridgeIssue("LS_BRIDGE_EXPIRED");
@@ -20276,7 +20349,7 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     } catch (error62) {
       if (auth.cached && (error62.code === "LS_AUTH_FAILED" || error62.connectionRefused)) {
         try {
-          await store.removeBridge(auth.cached, error62.code);
+          await store.removeBridge(auth.cached, error62.code, { lockTimeoutMs: bridgeLockTimeoutMs });
         } catch {
         }
       }
@@ -20347,10 +20420,10 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     }
     throw lastError;
   }
-  async function call(method, input2) {
+  async function call(method, input2, signal) {
     const auth = await credentials();
-    if (!healthyRoute || routeOrigin !== auth.url.origin) await listPage(auth, 1);
-    return request(method, input2, auth, healthyRoute);
+    if (!healthyRoute || routeOrigin !== auth.url.origin) await listPage(auth, 1, void 0, signal);
+    return request(method, input2, auth, healthyRoute, signal);
   }
   async function listConversations(limit = 50) {
     const auth = await credentials();
@@ -20364,9 +20437,9 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     } while (next && rows.length < limit);
     return rows.slice(0, limit).map((row) => normalizeConversation(row));
   }
-  async function getConversation(id) {
+  async function getConversation(id, { signal } = {}) {
     assertConversationId(id);
-    const result = normalizeConversation(await call("GetConversation", { conversationId: id }), id);
+    const result = normalizeConversation(await call("GetConversation", { conversationId: id }, signal), id);
     if (result.conversationId !== id) throw new PluginError("LS_RESPONSE_INVALID", "The server returned a different conversation.");
     return result;
   }
@@ -20584,12 +20657,12 @@ var categoryPatterns = [
   ["explore", /探索|了解|是什么|怎么|如何|\b(?:explore|understand|what is|how (?:to|does|can))\b/i]
 ];
 function classifyHeuristic(userMessage = "") {
-  const cleaned = extractHumanMessageText(userMessage).replace(/^\s*(?:\/[\w-]+(?:\s+|$))+/u, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+  const cleaned = extractHumanMessageText(userMessage).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
   const type = categoryPatterns.find(([, pattern]) => pattern.test(cleaned))?.[0] ?? "feature";
   const phrase = cleaned.split(/[\n。！？!?;；]/).find((line) => line.trim()) ?? "";
   const compact = cleanTheme(phrase.replace(/[|｜│]/g, " "));
   const specific = compact.replace(/^(?:(?:你好|您好|请(?:帮我)?|帮我|我想(?:要)?|能否|麻烦|研究一下|看看|please\b|(?:can|could) you\b)[\s，,:：]*)+/i, "").replace(/^(?:修复|修一下|排查|设计|编写|整理|优化|部署|研究|探索|实现|添加|增加|(?:fix|design|write|optimi[sz]e|deploy|research|explore|implement|add|build)\b)\s*/i, "").replace(/^(?:the|a|an)\s+/i, "");
-  const theme = compactMessage(isRedundantTheme(type, specific) ? compact : specific);
+  const theme = compactMessage((isRedundantTheme(type, specific) ? compact : specific).replace(/^\//, ""));
   return { type, theme, source: "heuristic" };
 }
 var zhSystem = "为编程助手会话生成标题。\n只输出一行，恰好两段：类型｜主题\n类型必须是其中一个：功能、设计、修复、优化、发布、探索、文档、研究\n主题必须是具体事项，不能重复类型，不要写类型名或空主题。不要写日期或表情，不要引号、前缀、解释或 Markdown。\n主题简短凝练，控制在 8～14 个字以内，只概括核心事项，不要写成完整长句。\n主题使用用户消息的语言。";
@@ -21109,6 +21182,14 @@ var summary = (batch) => batch && {
   count: batch.items.filter((item) => ["applied", "pending"].includes(item.status)).length
 };
 var skip = (reason, title, locked = false) => ({ updated: false, reason, title, locked });
+var isFirstTitle = (record2, formatted = false) => !formatted && !record2?.generatedTitle && record2?.source !== "restore";
+var alreadyEvaluated = (record2, conversation, turns) => record2?.lastEvaluatedTurn === turns && (record2.source === "restore" || (record2.lastEvaluatedTitle ?? record2.generatedTitle ?? record2.lastSeenTitle) === conversation.title);
+function isNativeFirstAnnotation(conversation, firstMessage) {
+  const title = normalizeMessageWhitespace(conversation.annotationTitle);
+  if (title === normalizeMessageWhitespace(conversation.nativeTitle)) return true;
+  const preview = title.replace(/(?:\.{3}|…)+$/, "").trimEnd();
+  return Boolean(preview && [firstMessage, extractHumanMessageText(firstMessage)].some((message) => normalizeMessageWhitespace(message).startsWith(preview)));
+}
 function titleHistory(record2, conversation) {
   if (record2?.previousTitles?.length) return record2.previousTitles;
   if (record2?.generatedTitle && ["llm", "heuristic", "batch"].includes(record2.source) && typeof record2.originalTitle === "string" && record2.originalTitle !== conversation.title) {
@@ -21121,9 +21202,10 @@ function createTitleService({ store, adapter, env = process.env }) {
     return assertConversationId(id ?? env.ANTIGRAVITY_CONVERSATION_ID);
   }
   async function getMessages(id, firstOnly = false) {
-    return readUserMessages(adapter.transcriptFor(id), { firstOnly });
+    return readUserMessages(adapter.transcriptFor(id), { firstOnly, keepOriginal: true });
   }
   function isActiveSession({ record: record2, turns, firstCreatedAt }) {
+    if (record2?.historical) return false;
     if (turns === 1 || record2?.autoTitlePending || record2?.historical === false) return true;
     if (typeof firstCreatedAt !== "string") return false;
     const firstTurn = Date.parse(firstCreatedAt);
@@ -21185,6 +21267,7 @@ function createTitleService({ store, adapter, env = process.env }) {
   async function readObserved(id) {
     return store.withTitleLock(id, async () => {
       const conversation = await adapter.getConversation(id);
+      if (isChildConversation(conversation)) return { conversation };
       return store.withWrite(() => ({
         conversation,
         record: observeAndSave(store.getState(), conversation, store.getSettings())
@@ -21244,53 +21327,72 @@ function createTitleService({ store, adapter, env = process.env }) {
   }
   async function setSessionTitle({ conversationId, type, theme, userMessage, force = false }, context = {}) {
     const id = activeId(conversationId);
+    if (!force && typeof userMessage === "string" && isControlOnlyMessage(userMessage)) return skip("CONTROL_COMMAND");
     const messages = context.messages ?? await getMessages(id);
+    if (!force && messages.lastInputWasControl) return skip("CONTROL_COMMAND");
+    if (!force && !messages.turns) return skip("TRANSCRIPT_UNAVAILABLE");
     return store.withTitleLock(id, async () => {
-      const conversation = await adapter.getConversation(id);
-      const prepared = await store.withWrite(() => {
+      function prepare(conversation2) {
+        if (isChildConversation(conversation2)) return skip("CHILD_CONVERSATION", conversation2.title);
         const settings = store.getSettings();
         const state = store.getState();
-        const record2 = observeAndSave(state, conversation, settings);
-        if (record2?.lockedByUser) return skip("LOCKED", conversation.title, true);
+        const record2 = observeAndSave(state, conversation2, settings);
+        if (record2?.lockedByUser) return skip("LOCKED", conversation2.title, true);
+        const activeSession = context.activeSession ?? isActiveSession({ ...messages, record: record2 });
         if (!force) {
-          if (conversation.parentConversationId) return skip("CHILD_CONVERSATION", conversation.title);
-          if (context.expectedTitle !== void 0 && context.expectedTitle !== conversation.title) {
-            return skip("TITLE_CHANGED", conversation.title);
+          const expected = context.expectedConversation;
+          const changedAnnotation = expected && expected.annotationTitle !== conversation2.annotationTitle;
+          if (expected && (expected.title !== conversation2.title || changedAnnotation)) {
+            if (!record2?.generatedTitle && changedAnnotation && conversation2.annotationTitle && conversation2.annotationTitle !== record2?.acknowledgedTitle && settings.lockUserEditedTitle && !isNativeFirstAnnotation(conversation2, messages.messages[0])) {
+              state.conversations[id] = { ...record2, lastSeenTitle: conversation2.title, lockedByUser: true, updatedAt: now() };
+              store.saveState(state);
+              return skip("LOCKED", conversation2.title, true);
+            }
+            return skip("TITLE_CHANGED", conversation2.title);
           }
+          const formatted = isFormattedPluginTitle(conversation2.title);
+          if (context.firstTitleOnly && !isFirstTitle(record2, formatted)) return skip("FIRST_TITLE_ONLY", conversation2.title);
           const reason = automaticPolicy({
             settings,
             record: record2,
-            formatted: isFormattedPluginTitle(conversation.title),
+            formatted,
             turns: messages.turns,
             mode: context.mode ?? "zero-config",
-            activeSession: context.activeSession
+            activeSession
           });
-          if (reason) return skip(reason, conversation.title);
-          if (record2?.source === "restore" && record2.lastEvaluatedTurn === messages.turns) {
-            return skip("ALREADY_EVALUATED", conversation.title);
+          if (reason) return skip(reason, conversation2.title);
+          if (alreadyEvaluated(record2, conversation2, messages.turns)) {
+            return skip("ALREADY_EVALUATED", conversation2.title);
           }
         }
-        const message = userMessage ?? (record2?.generatedTitle ? messages.messages.join("\n") || conversation.title : messages.messages[0]);
+        const message = userMessage ?? (record2?.generatedTitle ? messages.messages.join("\n") || conversation2.title : messages.messages[0]);
         const title2 = assembleSessionTitle(type, theme, settings.locale, message, settings.maxBytes);
         if (!title2) throw new PluginError("INVALID_TITLE", "Use a supported type and a specific, non-redundant theme that fits the configured title limit.");
-        if (title2 === conversation.title) return skip("UNCHANGED", title2);
+        if (title2 === conversation2.title) return skip("UNCHANGED", title2);
         const source2 = context.source ?? (force ? "manual" : "llm");
         const after2 = generatedRecord(
           record2,
-          conversation,
+          conversation2,
           title2,
           source2,
           {
             ...force && { lockedByUser: true },
-            historical: record2?.historical ?? (context.activeSession ? false : messages.turns !== 1),
+            historical: record2?.historical ?? !activeSession,
             lastEvaluatedTurn: messages.turns
           }
         );
         stageTitle(state, id, title2, after2);
-        return { title: title2, after: after2, source: source2 };
-      });
+        return { title: title2, after: after2, source: source2, conversation: conversation2 };
+      }
+      let prepared;
+      if (context.expectedConversation) {
+        prepared = await store.withWrite(async () => prepare(await adapter.getConversation(id, { signal: AbortSignal.timeout(1500) })));
+      } else {
+        const conversation2 = await adapter.getConversation(id);
+        prepared = await store.withWrite(() => prepare(conversation2));
+      }
       if (!prepared.after) return prepared;
-      const { title, after, source } = prepared;
+      const { title, after, source, conversation } = prepared;
       await finishTitle(conversation, title, after);
       return { updated: true, conversationId: id, title, source, locked: after.lockedByUser };
     });
@@ -21367,7 +21469,7 @@ function createTitleService({ store, adapter, env = process.env }) {
       locked: Boolean(record2?.lockedByUser),
       updatedAt: row.updatedAt,
       previousTitle: titleHistory(record2, row).at(-1)?.title ?? null,
-      firstUserMessage: truncateUtf8(normalizeMessageWhitespace(messages[0]), 240),
+      firstUserMessage: truncateUtf8(normalizeMessageWhitespace(extractHumanMessageText(messages[0])), 240),
       suggestedTitle: suggestion.title ?? null,
       source: suggestion.source
     };
@@ -21384,7 +21486,7 @@ function createTitleService({ store, adapter, env = process.env }) {
       rows = conversations2;
       ls = { connected: false, ...errorDetails(error62), ...diagnostics };
     }
-    rows = rows.filter((row) => !row.parentConversationId);
+    rows = rows.filter((row) => !isChildConversation(row));
     const state = store.getState();
     const conversations = (await Promise.all(rows.map((row) => describeConversation(row, state, settings, ls.connected)))).filter(Boolean);
     return { settings: store.settingsView(settings), providerCatalog: await discoverProviderCatalog({ env }), conversations, lastBatch: summary(recentBatch(state)) ?? null, worker: store.getWorkerStatus(), ls };
@@ -21435,7 +21537,7 @@ function createTitleService({ store, adapter, env = process.env }) {
           ls = { connected, ...errorDetails(error62), ...diagnostics };
           row = conversations.find((item) => item.conversationId === id);
         }
-        if (row && !row.parentConversationId) {
+        if (row && !isChildConversation(row)) {
           const described = await describeConversation(row, state, settings, connected);
           if (described) page.push(described);
         }
@@ -21521,7 +21623,7 @@ function createTitleService({ store, adapter, env = process.env }) {
               if (!isFormattedPluginTitle(title) || Buffer.byteLength(title) > settings.maxBytes) {
                 throw new PluginError("INVALID_TITLE", "Use the full standard title and keep it within the configured byte limit.");
               }
-              if (row.parentConversationId) throw new PluginError("CHILD_CONVERSATION", "Child conversations are excluded from history cleanup.");
+              if (isChildConversation(row)) throw new PluginError("CHILD_CONVERSATION", "Child conversations are excluded from history cleanup.");
               const state = store.getState();
               const record2 = observeAndSave(state, row, settings);
               if (record2?.lockedByUser) throw new PluginError("LOCKED", "The conversation is locked.");
@@ -21611,48 +21713,71 @@ function createTitleService({ store, adapter, env = process.env }) {
       return { batchId: batch.id, results };
     });
   }
-  async function runBackground({ conversationId, transcriptPath, lastUserInput }) {
+  async function runBackground(input2) {
+    if (isChildConversation(input2)) return skip("CHILD_CONVERSATION");
+    if (isAbortedStop(input2)) return skip("ABORTED_STOP");
+    const { firstOnly = false } = input2;
+    const lastUserInput = input2.lastUserInput ?? input2.last_user_input;
     if (typeof lastUserInput === "string" && isControlOnlyMessage(lastUserInput)) return skip("CONTROL_COMMAND");
-    const id = activeId(conversationId);
+    const id = activeId(input2.conversationId ?? input2.conversation_id ?? input2.session_id);
+    const result = await store.withBackgroundLock(id, firstOnly, () => evaluateBackground(id, input2.transcriptPath ?? input2.transcript_path, lastUserInput, firstOnly, isBusyStop(input2)));
+    return result ?? skip("WORK_IN_PROGRESS");
+  }
+  async function evaluateBackground(id, transcriptPath, lastUserInput, firstOnly, busy) {
     const settings = store.getSettings();
     if (!settings.enabled || settings.mode !== "background") return skip("WRONG_MODE");
+    if (firstOnly && !settings.autoTitle) return skip("AUTO_TITLE_DISABLED");
+    const tracked = recordFor(store.getState(), id);
+    if (tracked?.lockedByUser) return skip("LOCKED", tracked.lastSeenTitle, true);
+    const firstTitleOnly = firstOnly || busy;
+    if (firstTitleOnly && !tracked?.pending && (!isFirstTitle(tracked) || firstOnly && tracked?.historical)) {
+      return skip("FIRST_TITLE_ONLY");
+    }
     const transcript = transcriptPath ?? adapter.transcriptFor(id);
     const expected = normalizeMessageWhitespace(extractHumanMessageText(lastUserInput));
     const hasExpectedInput = typeof lastUserInput === "string";
-    const latestMessage = (transcript2) => normalizeMessageWhitespace(transcript2.messages.at(-1));
-    const caughtUp = (messages2) => messages2.turns && (!hasExpectedInput || latestMessage(messages2) === expected);
+    const latestMessage = (transcript2) => normalizeMessageWhitespace(extractHumanMessageText(transcript2.messages.at(-1)));
+    const caughtUp = (messages2) => !hasExpectedInput ? messages2.turns || messages2.lastInputWasControl : messages2.turns && !messages2.lastInputWasControl && latestMessage(messages2) === expected;
     const signal = AbortSignal.timeout(1950);
     let messages = { messages: [], turns: 0 };
     try {
-      messages = await readUserMessages(transcript, { signal });
+      messages = await readUserMessages(transcript, { keepOriginal: true, signal });
       for (const wait of [250, 500, 1e3]) {
         if (caughtUp(messages)) break;
         await delay2(wait, void 0, { signal });
-        messages = await readUserMessages(transcript, { signal });
+        messages = await readUserMessages(transcript, { keepOriginal: true, signal });
       }
     } catch (error62) {
       if (!signal.aborted || error62.name !== "AbortError" && error62 !== signal.reason) throw error62;
     }
+    if (messages.lastInputWasControl) return skip("CONTROL_COMMAND");
     if (!messages.turns) return skip("TRANSCRIPT_UNAVAILABLE");
-    const preliminaryActive = isActiveSession({ record: recordFor(store.getState(), id), turns: messages.turns, firstCreatedAt: messages.firstCreatedAt });
-    if (!caughtUp(messages)) {
-      if (settings.autoTitle && preliminaryActive) await markAutoTitlePending(id, "STALE_TRANSCRIPT");
-      return skip("STALE_TRANSCRIPT");
-    }
-    const { conversation, record: record2 } = await readObserved(id).catch(async (error62) => {
-      try {
-        if (settings.autoTitle && preliminaryActive) await markAutoTitlePending(id, errorDetails(error62).code);
-      } finally {
-        throw error62;
+    let observation;
+    try {
+      observation = await readObserved(id);
+    } catch (error62) {
+      const rows = await adapter.localConversations(100, { includeArchived: true }).catch(() => []);
+      const local = rows.find((row) => row.conversationId === id);
+      if (isChildConversation(local)) return skip("CHILD_CONVERSATION");
+      if ((local || tracked?.historical === false) && settings.autoTitle && isFirstTitle(tracked, isFormattedPluginTitle(local?.title)) && isActiveSession({ ...messages, record: tracked })) {
+        await markAutoTitlePending(id, errorDetails(error62).code);
       }
-    });
-    const activeSession = isActiveSession({ record: record2, turns: messages.turns, firstCreatedAt: messages.firstCreatedAt });
-    if (conversation.parentConversationId) return skip("CHILD_CONVERSATION", conversation.title);
+      throw error62;
+    }
+    const { conversation, record: record2 } = observation;
+    if (isChildConversation(conversation)) return skip("CHILD_CONVERSATION", conversation.title);
+    const activeSession = isActiveSession({ ...messages, record: record2 });
     const formatted = isFormattedPluginTitle(conversation.title);
+    const first = isFirstTitle(record2, formatted);
+    if (firstTitleOnly && (!first || firstOnly && !activeSession)) return skip("FIRST_TITLE_ONLY", conversation.title);
     const reason = automaticPolicy({ settings, record: record2, formatted, turns: messages.turns, mode: "background", activeSession });
     if (reason) return skip(reason, conversation.title, record2?.lockedByUser);
-    if (record2?.lastEvaluatedTurn === messages.turns) return skip("ALREADY_EVALUATED", conversation.title);
-    const needsFirstTitle = !record2?.generatedTitle && !formatted && settings.autoTitle && activeSession;
+    if (alreadyEvaluated(record2, conversation, messages.turns)) return skip("ALREADY_EVALUATED", conversation.title);
+    const needsFirstTitle = first && settings.autoTitle && activeSession;
+    if (!caughtUp(messages)) {
+      if (needsFirstTitle) await markAutoTitlePending(id, "STALE_TRANSCRIPT");
+      return skip("STALE_TRANSCRIPT");
+    }
     const result = await suggestTitle({
       store,
       settings,
@@ -21666,21 +21791,28 @@ function createTitleService({ store, adapter, env = process.env }) {
         throw error62;
       }
     });
-    const latest = await readUserMessages(transcript);
-    if (latest.turns !== messages.turns || latestMessage(latest) !== latestMessage(messages)) {
-      if (activeSession) await markAutoTitlePending(id, "STALE_TRANSCRIPT");
+    const latest = await readUserMessages(transcript, { keepOriginal: true });
+    if (latest.lastInputWasControl || latest.turns !== messages.turns || latestMessage(latest) !== latestMessage(messages)) {
+      if (needsFirstTitle) await markAutoTitlePending(id, "STALE_TRANSCRIPT");
       return skip("STALE_TRANSCRIPT");
     }
     if (needsFirstTitle && (result.providerError || !result.title)) {
       await markAutoTitlePending(id, result.providerError ?? "EMPTY_TITLE");
     }
     if (!result.title || result.title === conversation.title) {
-      if (!result.providerError && record2?.generatedTitle) {
+      if (!result.providerError && formatted) {
         await store.withWrite(() => {
           const state = store.getState();
           const current = recordFor(state, id);
-          if (current?.updatedAt === record2.updatedAt && !current.pending && !current.lockedByUser) {
-            state.conversations[id] = { ...current, lastEvaluatedTurn: messages.turns };
+          if (current?.updatedAt === record2?.updatedAt && !current?.pending && !current?.lockedByUser) {
+            state.conversations[id] = {
+              ...current,
+              historical: current?.historical ?? !activeSession,
+              lastSeenTitle: conversation.title,
+              lastEvaluatedTitle: conversation.title,
+              lastEvaluatedTurn: messages.turns,
+              updatedAt: now()
+            };
             store.saveState(state);
           }
         });
@@ -21691,10 +21823,10 @@ function createTitleService({ store, adapter, env = process.env }) {
     const userMessage = formatted ? messages.messages.join("\n") || conversation.title : messages.messages[0];
     const changed = await setSessionTitle(
       { conversationId: id, ...parts, userMessage },
-      { mode: "background", expectedTitle: conversation.title, messages, source: result.source, activeSession }
+      { mode: "background", expectedConversation: conversation, messages, source: result.source, activeSession, firstTitleOnly }
     ).catch(async (error62) => {
       try {
-        if (settings.autoTitle && activeSession) await markAutoTitlePending(id, errorDetails(error62).code);
+        if (needsFirstTitle) await markAutoTitlePending(id, errorDetails(error62).code);
       } finally {
         throw error62;
       }
@@ -21729,80 +21861,6 @@ function isMain(moduleUrl, entry = process.argv[1]) {
   } catch {
     return resolve(modulePath) === resolve(entry);
   }
-}
-
-// src/pre-invocation.mjs
-import { resolve as resolve2 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-
-// src/bridge-command.mjs
-var quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-function cacheBridgeCommand(cliPath, dataDir) {
-  const command = `node ${quote(cliPath)} --cache-ls`;
-  return dataDir === void 0 ? command : `${command} --data-dir ${quote(dataDir)}`;
-}
-
-// src/stop-input.mjs
-function readStopInput(input2) {
-  return new Promise((resolve3) => {
-    const chunks = [];
-    let bytes = 0;
-    const timer = setTimeout(() => done(), 35);
-    function done(value) {
-      clearTimeout(timer);
-      input2.off("data", data);
-      input2.off("end", end);
-      input2.off("error", error62);
-      input2.destroy();
-      resolve3(value);
-    }
-    function data(chunk) {
-      bytes += chunk.length;
-      if (bytes > 256 * 1024) done();
-      else chunks.push(chunk);
-    }
-    function end() {
-      try {
-        done(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch {
-        done();
-      }
-    }
-    function error62() {
-      done();
-    }
-    input2.on("data", data);
-    input2.once("end", end);
-    input2.once("error", error62);
-  });
-}
-
-// src/pre-invocation.mjs
-async function preInvocation(dir) {
-  const store = createStore(dir);
-  if (!store.getSettings().enabled) return;
-  let reason;
-  try {
-    await createAgyAdapter({ store }).probeBridge();
-    return;
-  } catch (error62) {
-    if (!isBridgeIssue(error62.code)) return;
-    reason = error62.code;
-  }
-  const event = await readStopInput(process.stdin);
-  if (!event) return;
-  const conversationId = assertConversationId(event.conversationId);
-  if (!await store.claimBridgeHint(conversationId)) return;
-  const root = process.env.PLUGIN_ROOT || fileURLToPath2(new URL("..", import.meta.url));
-  const command = cacheBridgeCommand(resolve2(root, "bin/agy-title-cli.mjs"), resolve2(dir));
-  return {
-    injectSteps: [{ systemMessage: {
-      systemMessage: `[agy-session-title auto-bridge] Title writes are unavailable (${reason}). To refresh the bridge for this session, run once if run_command is available:
-${command}
-Continue the user’s task. If title writing remains unavailable and is needed, report the connection error.`
-    } }],
-    terminationBehavior: ""
-  };
 }
 
 // src/cli.mjs
@@ -21940,6 +21998,5 @@ async function runCli() {
 }
 if (isMain(import.meta.url)) await runCli();
 export {
-  preInvocation,
   runCli
 };

@@ -158,11 +158,11 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
   const bridgePath = path('ls_bridge.json');
   const bridgeHintPath = path('bridge-hint.json');
 
-  async function withLock(task, lockName = 'write.lock') {
+  async function withLock(task, lockName = 'write.lock', waitMs = 2500) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const lock = path(lockName);
     const claim = path(`claim-${randomUUID()}.tmp`);
-    const deadline = Date.now() + 2500;
+    const deadline = Date.now() + waitMs;
     let acquired = false;
     try {
       writeFileSync(claim, String(process.pid), { mode: 0o600, flag: 'wx' });
@@ -173,6 +173,7 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
         } catch (error) {
           if (error.code !== 'EEXIST') throw error;
           removeAbandonedLock(lock);
+          if (waitMs === 0) return;
           if (Date.now() >= deadline) throw new PluginError('STORE_BUSY', 'Another title operation is writing. Refresh and try again.');
           await delay(25);
         }
@@ -184,6 +185,15 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
     }
   }
   const withWrite = task => withLock(task);
+
+  async function withHookLock(task, lockName, lockTimeoutMs) {
+    try {
+      return await withLock(task, lockName, lockTimeoutMs);
+    } catch (error) {
+      if (lockTimeoutMs === undefined || error.code !== 'STORE_BUSY') throw error;
+      return false;
+    }
+  }
 
   function getSettings() {
     return { ...DEFAULT_SETTINGS, ...parseSettingsPatch(readJson(path('settings.json'), {})) };
@@ -275,6 +285,18 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
     withWrite, getSettings, settingsView, updateSettings, getApiKey, getState, getTrackingSince,
     withTitleLock: (id, task) => withLock(task, `title-${assertConversationId(id)}.lock`),
     withBatchLock: task => withLock(task, 'batch.lock'),
+    // Stop can retry after a PreInvocation attempt finishes without racing its model call or write.
+    withBackgroundLock: (id, firstOnly, task) => withLock(task, `background-${assertConversationId(id)}.lock`, firstOnly ? 0 : 50_000),
+    claimFirstTitleAttempt: (id, { lockTimeoutMs = 0 } = {}) => withHookLock(() => {
+      assertConversationId(id);
+      const filename = path('first-title-attempts.json');
+      const timestamp = clock();
+      const attempts = Object.fromEntries(Object.entries(readJson(filename, {}))
+        .filter(([, at]) => Number.isFinite(at) && at <= timestamp && timestamp - at < 60_000));
+      if (Object.hasOwn(attempts, id)) return false;
+      writeJson(filename, { ...attempts, [id]: timestamp });
+      return true;
+    }, 'first-title-attempts.lock', lockTimeoutMs),
     getWorkerStatus, saveWorkerStatus, saveState,
     readBridge: () => readJson(bridgePath, undefined, true),
     readBridgeIssue: () => {
@@ -287,14 +309,14 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
         if (lastFailure) writeJson(bridgeHintPath, hint);
       } catch { /* Hint bookkeeping must not interrupt a verified renewal. */ }
     }, 'bridge.lock'),
-    removeBridge: (value, code) => withLock(() => {
+    removeBridge: (value, code, { lockTimeoutMs } = {}) => withHookLock(() => {
       const current = readJson(bridgePath, undefined, true);
       if (current && current.address === value.address && current.token === value.token && current.checkedAt === value.checkedAt) {
         unlinkSync(bridgePath);
         if (code) writeJson(bridgeHintPath, { ...readJson(bridgeHintPath, {}, true), lastFailure: code });
       }
-    }, 'bridge.lock'),
-    claimBridgeHint: conversationId => withLock(() => {
+    }, 'bridge.lock', lockTimeoutMs),
+    claimBridgeHint: (conversationId, { lockTimeoutMs } = {}) => withHookLock(() => {
       // Another hook or a terminal command may have repaired the bridge during probing.
       if (readJson(bridgePath, undefined, true)) return false;
       const hint = readJson(bridgeHintPath, {}, true);
@@ -310,7 +332,7 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
       writeJson(bridgeHintPath, { ...(hint.lastFailure && { lastFailure: hint.lastFailure }),
         conversationHints: { ...conversationHints, [conversationId]: now }, hintedAt: now });
       return true;
-    }, 'bridge.lock'),
+    }, 'bridge.lock', lockTimeoutMs),
   };
 }
 
@@ -322,6 +344,7 @@ export function observeTitle(record, conversation, settings) {
   const title = conversation.title;
   if (!record) return undefined;
   const annotation = conversation.annotationTitle;
+  // The host can populate annotations.title before the plugin has ever named the session.
   const changed = record.generatedTitle && annotation
     && annotation !== record.generatedTitle && annotation !== record.acknowledgedTitle;
   const detected = Boolean(changed && settings.lockUserEditedTitle);
@@ -332,14 +355,18 @@ export function automaticPolicy({ settings, record, formatted, turns, reason, mo
   if (record?.lockedByUser) return 'LOCKED';
   if (!settings.enabled) return 'DISABLED';
   if (settings.mode !== mode) return 'WRONG_MODE';
+  if (turns === 0) return 'TRANSCRIPT_UNAVAILABLE';
   if (reason === 'history') return settings.dynamicHistoryRetitle ? undefined : 'HISTORY_DISABLED';
-  if (record?.generatedTitle) {
-    if (record.historical) return settings.dynamicHistoryRetitle || settings.dynamicRetitle ? undefined : 'HISTORY_DISABLED';
+  if (record?.generatedTitle || formatted) {
+    if (record?.historical) return settings.dynamicHistoryRetitle || settings.dynamicRetitle ? undefined : 'HISTORY_DISABLED';
+    if (!record?.generatedTitle && !activeSession && turns !== 1) {
+      return settings.dynamicHistoryRetitle ? undefined : 'HISTORY_DISABLED';
+    }
     return settings.dynamicRetitle ? undefined : 'DYNAMIC_DISABLED';
   }
-  if (!formatted && record?.source !== 'restore' && (turns === 1 || record?.autoTitlePending || activeSession)) {
+  if (record?.source !== 'restore' && !record?.historical
+    && (turns === 1 || record?.autoTitlePending || activeSession)) {
     return settings.autoTitle ? undefined : 'AUTO_TITLE_DISABLED';
   }
   if (!settings.dynamicHistoryRetitle) return 'HISTORY_DISABLED';
-  if (formatted && !settings.dynamicRetitle) return 'DYNAMIC_DISABLED';
 }
