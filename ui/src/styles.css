@@ -115,7 +115,7 @@ small { font-size: 12px; }
 
 .app-header, .section-top { justify-content: space-between; }
 .brand { display: flex; align-items: center; gap: 8px; }
-.brand-mark { flex: none; color: var(--accent); }
+.brand-mark { flex: none; display: block; }
 .switch-label { min-block-size: 32px; padding-inline: 8px; border-inline-start: 1px solid var(--line); }
 .connection-banner {
   margin-top: 16px;
