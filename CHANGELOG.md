@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-09
+
+- Fixed first-time background naming when Antigravity adds its own title during model generation. The plugin records the host title for restoration and preserves current annotations, manual edits, and competing formatted titles.
+
 ## [0.3.1] - 2026-12-09
 
 - Fixed first titles waiting for `/goal` continuations and long-running background tasks to become idle. Dynamic retitling still waits for idle.

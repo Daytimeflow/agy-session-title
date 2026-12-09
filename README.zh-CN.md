@@ -29,7 +29,7 @@
 
 ### 方式 A：下载 Release 压缩包（推荐）
 
-从 [v0.3.1 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.1) 下载 `agy-session-title-v0.3.1.zip` 或 `agy-session-title-v0.3.1.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
+从 [v0.3.2 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.2) 下载 `agy-session-title-v0.3.2.zip` 或 `agy-session-title-v0.3.2.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
 
 ```sh
 ./scripts/install.sh
@@ -90,7 +90,7 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.3.1.zip --strict
+agy plugin validate release/agy-session-title-v0.3.2.zip --strict
 ```
 
 </details>

@@ -27,7 +27,7 @@ You need **macOS or Linux, Bash, and Node.js 22+**. The launchers skip older Nod
 
 ### Option A: Release archive (recommended)
 
-Download `agy-session-title-v0.3.1.zip` or `agy-session-title-v0.3.1.tar.gz` and its matching `.sha256` from [v0.3.1 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.1). Verify and extract the archive, then run from the extracted directory:
+Download `agy-session-title-v0.3.2.zip` or `agy-session-title-v0.3.2.tar.gz` and its matching `.sha256` from [v0.3.2 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.2). Verify and extract the archive, then run from the extracted directory:
 
 ```sh
 ./scripts/install.sh
@@ -88,7 +88,7 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.3.1.zip --strict
+agy plugin validate release/agy-session-title-v0.3.2.zip --strict
 ```
 
 </details>

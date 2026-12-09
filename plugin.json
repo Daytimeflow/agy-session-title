@@ -1,7 +1,7 @@
 {
   "name": "agy-session-title",
   "displayName": "Session Title",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Name Antigravity conversations, protect manual titles, and review or undo history cleanup.",
   "logo": "assets/logo.svg",
   "author": { "name": "Daytimeflow", "url": "https://github.com/Daytimeflow" },

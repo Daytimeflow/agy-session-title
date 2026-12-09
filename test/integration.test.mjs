@@ -638,15 +638,66 @@ test('registered hooks title a busy /goal once before Stop, then wait for idle t
   const second = '/plan Prepare a deploy checklist';
   await f.transcript(conversationId, [first, second]);
   const followUp = { ...input, lastUserInput: second };
+  await waitUntil(() => f.store.readBridge(), 'the first Stop did not complete its bridge refresh');
+  const firstBridgeCheck = f.store.readBridge().checkedAt;
   await Promise.all([runPre(f, followUp, f.env), runStop(f, { ...followUp, continuation_active: true, fullyIdle: false })]);
-  await waitUntil(() => f.store.readBridge(), 'Stop did not complete its bridge refresh');
+  await waitUntil(() => f.store.readBridge()?.checkedAt > firstBridgeCheck, 'busy Stop did not complete its bridge refresh');
   assert.equal(modelRequests.length, 1);
   assert.equal(f.updates.length, 1);
+  const busyBridgeCheck = f.store.readBridge().checkedAt;
   assert.equal((await runStop(f, { ...followUp, fullyIdle: true })).stdout, '{}\n');
-  await waitUntil(() => f.updates.length === 2, 'idle Stop did not retitle');
+  await waitUntil(() => f.store.getWorkerStatus()?.recent.filter(entry => entry.code === 'UPDATED').length === 2,
+    'idle Stop did not finish the retitle');
+  await waitUntil(() => f.store.readBridge()?.checkedAt > busyBridgeCheck, 'idle Stop did not complete its bridge refresh');
+  assert.equal(f.updates.length, 2);
   assert.equal(f.rows.get(conversationId).annotations.title, '🚀 Release｜Rollout checklist');
   assert.equal(modelRequests.length, 2);
   assert.doesNotMatch(modelRequests[1].messages[1].content, /\/plan|\/goal/);
+});
+
+test('PreInvocation accepts a host-written English first annotation while its model is running', async t => {
+  const modelRequests = [];
+  const modelRelease = Promise.withResolvers();
+  const snapshots = [];
+  const f = await fixture(t, { modelRequests, model: () => '研究｜酒店业主国籍',
+    beforeModel: () => modelRelease.promise,
+    beforeGet: ({ conversationId }) => {
+      const row = f.rows.get(conversationId);
+      snapshots.push({ summary: row.state.summary, annotationTitle: row.annotations.title });
+    },
+  });
+  const conversationId = 'session-a';
+  const prompt = '/antigravity-codex-commander 帮我深入研究一下这家酒店的业主国籍';
+  const nativeTitle = 'Cabana Hotel Owner Nationality';
+  const generatedTitle = '🔬 研究｜酒店业主国籍';
+  const row = f.rows.get(conversationId);
+  row.state.summary = prompt;
+  row.annotations = { title: '', pinned: false, tags: ['initial'] };
+  const transcriptPath = await f.transcript(conversationId, [prompt]);
+  await f.store.updateSettings({ mode: 'background',
+    backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
+  try {
+    assert.equal((await runPre(f, { ...preEvent, transcriptPath, lastUserInput: prompt }, f.env)).stdout, '{}\n');
+    await waitUntil(() => modelRequests.length === 1, 'the first-title model did not start');
+    assert.deepEqual(snapshots, [{ summary: prompt, annotationTitle: '' }]);
+    assert.equal(f.updates.length, 0);
+    row.annotations = { title: nativeTitle, pinned: true, tags: ['host-updated'] };
+  } finally {
+    modelRelease.resolve();
+  }
+  await waitUntil(() => f.store.getWorkerStatus(), 'the first-title worker did not complete');
+  assert.equal(f.store.getWorkerStatus().code, 'UPDATED');
+  assert.deepEqual(snapshots, [{ summary: prompt, annotationTitle: '' }, { summary: prompt, annotationTitle: nativeTitle }]);
+  assert.equal(f.updates.length, 1);
+  assert.deepEqual(f.updates[0].annotations, { title: generatedTitle, pinned: true, tags: ['host-updated'] });
+  const record = f.store.getState().conversations[conversationId];
+  assert.equal(record.lockedByUser, false);
+  assert.equal(record.originalTitle, nativeTitle);
+  assert.equal(record.previousTitles.length, 1);
+  assert.equal(record.previousTitles[0].title, nativeTitle);
+  assert.equal(record.previousTitles[0].annotationTitle, nativeTitle);
+  assert.equal((await f.service.restorePreviousTitle({ conversationId, expectedTitle: generatedTitle })).title, nativeTitle);
+  assert.deepEqual(row.annotations, { title: nativeTitle, pinned: true, tags: ['host-updated'] });
 });
 
 test('busy Stop recovers immediately after an in-flight PreInvocation misses its transcript', async t => {
@@ -687,18 +738,24 @@ test('PreInvocation can retry a transient provider failure after its cooldown', 
 
 test('a zero-config write wins when the mode changes while PreInvocation waits for its model', async t => {
   const modelRequests = [];
-  const f = await fixture(t, { modelRequests, model: () => 'fix|Background proposal', modelDelay: () => 600 });
+  const modelRelease = Promise.withResolvers();
+  const f = await fixture(t, { modelRequests, model: () => 'fix|Background proposal', beforeModel: () => modelRelease.promise });
   await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
     backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
-  await runPre(f, { ...preEvent, lastUserInput: '/goal Fix the cache invalidation' }, f.env);
-  await waitUntil(() => modelRequests.length === 1, 'the background proposal did not start');
-  await f.store.updateSettings({ mode: 'zero-config' });
-  const result = await f.service.setSessionTitle({ conversationId: 'session-a', type: 'fix', theme: 'Cache invalidation' });
-  assert.equal(result.updated, true);
-  await waitUntil(() => stat(join(f.stateDir, 'background-session-a.lock')).then(() => false, () => true),
-    'the background evaluation did not finish');
+  try {
+    await runPre(f, { ...preEvent, lastUserInput: '/goal Fix the cache invalidation' }, f.env);
+    await waitUntil(() => modelRequests.length === 1, 'the background proposal did not start');
+    await f.store.updateSettings({ mode: 'zero-config' });
+    const result = await f.service.setSessionTitle({ conversationId: 'session-a', type: 'fix', theme: 'Cache invalidation' });
+    assert.equal(result.updated, true);
+  } finally {
+    modelRelease.resolve();
+  }
+  await waitUntil(() => f.store.getWorkerStatus(), 'the background evaluation did not finish');
+  assert.equal(f.store.getWorkerStatus().code, 'TITLE_CHANGED');
   assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Cache invalidation');
   assert.equal(f.updates.length, 1);
+  assert.equal(f.store.getState().conversations['session-a'].lockedByUser, false);
 });
 
 test('busy Stop can first format a resumed session with only dynamic history enabled', async t => {
@@ -848,6 +905,8 @@ test('background aborts a modeled write and pins concurrent manual edits at firs
     if (tracked) {
       assert.equal((await f.service.setSessionTitle({ conversationId, type: 'fix', theme: 'Cache invalidation' })).updated, true);
       await f.transcript(conversationId, ['Fix the cache invalidation', 'Document cursor migration']);
+    } else {
+      row.annotations.title = 'Existing native title';
     }
     await f.store.updateSettings({ mode: 'background', dynamicRetitle: true,
       backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
@@ -871,21 +930,21 @@ test('background aborts a modeled write and pins concurrent manual edits at firs
   }
 });
 
-test('a changed title aborts the write when automatic locking is off and a native first annotation can retry', async t => {
-  for (const native of [false, true]) {
+test('first-title conflicts preserve formatted winners and honor the manual lock setting', async t => {
+  for (const [before, after, lockUserEditedTitle] of [
+    ['', '📝 Docs｜Competing title', true],
+    ['Existing title', 'My manual title', false],
+  ]) {
     let row;
-    let first = true;
-    const f = await fixture(t, { model: () => 'fix|Cache invalidation', beforeModel: () => {
-      if (first) row.annotations.title = native ? 'Fix the cache…' : 'My manual title';
-      first = false;
-    } });
+    const f = await fixture(t, { model: () => 'fix|Cache invalidation', beforeModel: () => { row.annotations.title = after; } });
     row = f.rows.get('session-a');
-    await f.store.updateSettings({ mode: 'background', lockUserEditedTitle: native,
+    row.annotations.title = before;
+    await f.store.updateSettings({ mode: 'background', lockUserEditedTitle,
       backgroundProvider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' } });
     assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).reason, 'TITLE_CHANGED');
+    assert.equal(row.annotations.title, after);
     assert.equal(f.updates.length, 0);
     assert.equal(f.store.getState().conversations['session-a']?.lockedByUser, undefined);
-    if (native) assert.equal((await f.service.runBackground({ conversationId: 'session-a' })).updated, true);
   }
 });
 

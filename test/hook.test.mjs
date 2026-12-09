@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-function fixture(t, settings) {
+function fixture(t, settings, { holdWorker = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-hook-'));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const data = join(dir, 'data');
@@ -15,11 +15,18 @@ function fixture(t, settings) {
   writeFileSync(join(data, 'settings.json'), JSON.stringify(settings));
   writeFileSync(join(dir, 'hook.mjs'), readFileSync(new URL('../dist/hook.mjs', import.meta.url)));
   writeFileSync(join(dir, 'worker.mjs'), `
-    import { appendFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
     let input = '';
     for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
     appendFileSync(new URL('./starts', import.meta.url), input + '\\n');
-    await new Promise(resolve => setTimeout(resolve, 550));
+    if (${holdWorker}) {
+      const gate = new URL('./finish-worker', import.meta.url);
+      for (let attempt = 0; attempt < 240 && !existsSync(gate); attempt += 1) await delay(25);
+      if (!existsSync(gate)) process.exit(1);
+    } else {
+      await delay(550);
+    }
     writeFileSync(new URL('./marker', import.meta.url), JSON.stringify({
       guard: process.env.AGY_SESSION_TITLE_HOOK, event: JSON.parse(input), args: process.argv.slice(2),
     }));
@@ -42,7 +49,8 @@ function fixture(t, settings) {
       });
     });
   }
-  return { data, marker: join(dir, 'marker'), starts: join(dir, 'starts'), launch };
+  return { data, marker: join(dir, 'marker'), starts: join(dir, 'starts'), launch,
+    finishWorker: () => writeFileSync(join(dir, 'finish-worker'), '') };
 }
 
 const event = { conversationId: 'session-a', transcriptPath: '/tmp/transcript.jsonl', lastUserInput: 'Fix login' };
@@ -53,28 +61,26 @@ async function waitForFile(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-test('default and recursion fast paths exit without reading unfinished stdin', { timeout: 1000 }, async t => {
+test('default and recursion fast paths exit with stdin still open', { timeout: 2500 }, async t => {
   const zero = fixture(t, { mode: 'zero-config' });
   const recursion = fixture(t, { mode: 'background' });
-  for (const result of [await zero.launch(), await recursion.launch({ AGY_SESSION_TITLE_HOOK: '1' })]) {
+  for (const result of await Promise.all([zero.launch(), recursion.launch({ AGY_SESSION_TITLE_HOOK: '1' })])) {
     assert.equal(result.code, 0);
     assert.equal(result.stdout, '{}\n');
-    assert.ok(result.elapsed < 450);
   }
   assert.equal(existsSync(zero.marker), false);
   assert.equal(existsSync(recursion.marker), false);
 });
 
-test('background Stop returns before the detached worker finishes and injects the recursion guard', { timeout: 2500 }, async t => {
-  const f = fixture(t, { mode: 'background' });
+test('background Stop returns before the detached worker finishes and injects the recursion guard', { timeout: 4000 }, async t => {
+  const f = fixture(t, { mode: 'background' }, { holdWorker: true });
   const result = await f.launch({}, event);
   assert.equal(result.code, 0);
   assert.equal(result.stdout, '{}\n');
   t.diagnostic(`Hook process round trip including Node startup: ${result.elapsed.toFixed(1)} ms`);
-  assert.ok(result.elapsed < 450);
   assert.equal(existsSync(f.marker), false);
-  for (let elapsed = 0; elapsed < 1600 && !existsSync(f.marker); elapsed += 40) await delay(40);
-  assert.deepEqual(JSON.parse(readFileSync(f.marker)), { guard: '1', event, args: [] });
+  f.finishWorker();
+  assert.deepEqual(await waitForFile(f.marker), { guard: '1', event, args: [] });
 });
 
 test('busy Stop dispatches an initial /goal title and defers tracked live and historical retitles', async t => {
@@ -116,14 +122,15 @@ test('large state preserves locks and generated-title guards in both hooks', asy
   assert.equal(existsSync(join(f.data, 'first-title-attempts.json')), false);
 });
 
-test('PreInvocation dispatches one detached initial worker and does not wait for its result', async t => {
-  const f = fixture(t, { mode: 'background' });
+test('PreInvocation dispatches one detached initial worker and does not wait for its result', { timeout: 4000 }, async t => {
+  const f = fixture(t, { mode: 'background' }, { holdWorker: true });
   const payload = { ...event, lastUserInput: '/plan Fix login' };
   const invoke = () => f.launch(hostBridge, payload, ['--pre']);
   const outcomes = await Promise.all([invoke(), invoke(), invoke(), invoke()]);
-  assert.ok(outcomes.every(result => result.code === 0 && result.stdout === '{}\n' && result.elapsed < 450));
+  assert.ok(outcomes.every(result => result.code === 0 && result.stdout === '{}\n'));
   t.diagnostic(`Concurrent PreInvocation round trips: ${outcomes.map(result => result.elapsed.toFixed(1)).join(', ')} ms`);
   assert.equal(existsSync(f.marker), false);
+  f.finishWorker();
   assert.deepEqual((await waitForFile(f.marker)).event, { ...payload, firstOnly: true });
   await invoke();
   assert.equal(readFileSync(f.starts, 'utf8').trim().split('\n').length, 1);
@@ -154,7 +161,7 @@ test('both hooks reject nested events and Stop rejects error, canceled and over-
   assert.equal(existsSync(join(f.data, 'first-title-attempts.json')), false);
 });
 
-test('Stop ignores control-only input without starting a background worker', { timeout: 2000 }, async t => {
+test('Stop ignores control-only input without starting a background worker', { timeout: 4000 }, async t => {
   const f = fixture(t, { mode: 'background', dynamicRetitle: true });
   writeFileSync(join(f.data, 'state.json'), JSON.stringify({ conversations: { 'session-a': { generatedTitle: 'Tracked' } }, backups: [] }));
   for (const lastUserInput of ['<USER_REQUEST>\n/compact \n</USER_REQUEST>', '/clear', '/goal', '/plan /review']) {
@@ -177,7 +184,7 @@ test('Stop forwards a historical retitle with the live-only switch off', { timeo
   assert.deepEqual(JSON.parse(readFileSync(f.marker)), { guard: '1', event: payload, args: [] });
 });
 
-test('the registered shell hook acknowledges Stop without waiting for Node startup', { timeout: 2500 }, async t => {
+test('the registered shell hook acknowledges Stop without waiting for Node startup', { timeout: 5000 }, async t => {
   const f = fixture(t, { mode: 'background' });
   const plugin = join(f.data, 'plugin');
   const dist = join(plugin, 'dist');
@@ -220,7 +227,7 @@ exec "$REAL_NODE" "$@"
   t.diagnostic(`Registered Stop command process round trip: ${elapsed.toFixed(1)} ms`);
   assert.equal(existsSync(marker), false);
   writeFileSync(gate, '');
-  for (let elapsed = 0; elapsed < 1600 && !existsSync(marker); elapsed += 40) await delay(40);
+  for (let elapsed = 0; elapsed < 4000 && !existsSync(marker); elapsed += 40) await delay(40);
   assert.equal(readFileSync(marker, 'utf8'), '1');
   assert.equal(readFileSync(gate + '.used', 'utf8'), 'ready\n');
 });

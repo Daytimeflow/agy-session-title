@@ -20,14 +20,6 @@ const isFirstTitle = (record, formatted = false) => !formatted && !record?.gener
 const alreadyEvaluated = (record, conversation, turns) => record?.lastEvaluatedTurn === turns
   && (record.source === 'restore' || (record.lastEvaluatedTitle ?? record.generatedTitle ?? record.lastSeenTitle) === conversation.title);
 
-function isNativeFirstAnnotation(conversation, firstMessage) {
-  const title = normalizeMessageWhitespace(conversation.annotationTitle);
-  if (title === normalizeMessageWhitespace(conversation.nativeTitle)) return true;
-  const preview = title.replace(/(?:\.{3}|…)+$/, '').trimEnd();
-  return Boolean(preview && [firstMessage, extractHumanMessageText(firstMessage)]
-    .some(message => normalizeMessageWhitespace(message).startsWith(preview)));
-}
-
 function titleHistory(record, conversation) {
   if (record?.previousTitles?.length) return record.previousTitles;
   if (record?.generatedTitle && ['llm', 'heuristic', 'batch'].includes(record.source)
@@ -194,19 +186,20 @@ export function createTitleService({ store, adapter, env = process.env }) {
         if (!force) {
           const expected = context.expectedConversation;
           const changedAnnotation = expected && expected.annotationTitle !== conversation.annotationTitle;
-          if (expected && (expected.title !== conversation.title || changedAnnotation)) {
-            if (!record?.generatedTitle && changedAnnotation && conversation.annotationTitle
-              && conversation.annotationTitle !== record?.acknowledgedTitle && settings.lockUserEditedTitle
-              && !isNativeFirstAnnotation(conversation, messages.messages[0])) {
-              // The live annotation changed after the worker read it, even though
-              // this conversation may not have a plugin title to compare against.
+          const formatted = isFormattedPluginTitle(conversation.title);
+          // The host can supply its first annotation while our model runs, independently of state.summary.
+          const nativeTitleArrived = changedAnnotation && !expected.annotationTitle && conversation.annotationTitle
+            && !record?.generatedTitle && !formatted;
+          if (expected && !nativeTitleArrived && (expected.title !== conversation.title || changedAnnotation)) {
+            if (!record?.generatedTitle && expected.annotationTitle && changedAnnotation
+              && conversation.annotationTitle && !formatted && conversation.annotationTitle !== record?.acknowledgedTitle
+              && settings.lockUserEditedTitle) {
               state.conversations[id] = { ...record, lastSeenTitle: conversation.title, lockedByUser: true, updatedAt: now() };
               store.saveState(state);
               return skip('LOCKED', conversation.title, true);
             }
             return skip('TITLE_CHANGED', conversation.title);
           }
-          const formatted = isFormattedPluginTitle(conversation.title);
           if (context.firstTitleOnly && !isFirstTitle(record, formatted)) return skip('FIRST_TITLE_ONLY', conversation.title);
           const reason = automaticPolicy({
             settings, record, formatted, turns: messages.turns, mode: context.mode ?? 'zero-config', activeSession,
