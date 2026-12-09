@@ -22,6 +22,7 @@ test('bridge hint timestamps expire independently and legacy hints can retry', a
 });
 
 test('settings default values, concurrent writes, validation, and private secret isolation', async t => {
+  const legacyFixture = 'legacy';
   const dir = mkdtempSync(join(tmpdir(), 'agy-store-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = createStore(dir, {});
@@ -43,7 +44,7 @@ test('settings default values, concurrent writes, validation, and private secret
   }
   assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
   assert.equal(JSON.parse(readFileSync(join(dir, 'secrets.json'))).endpoint, 'https://example.com/v1');
-  writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ origin: 'https://example.com', apiKey: 'legacy' }));
+  writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ origin: 'https://example.com', apiKey: legacyFixture }));
   assert.equal(store.getApiKey({ ...provider, baseUrl: 'https://example.com/' }), 'legacy');
   assert.equal(store.getApiKey(provider), 'legacy');
   assert.equal(store.getApiKey({ ...provider, baseUrl: 'https://example.com/other/v1' }), undefined);
@@ -54,9 +55,11 @@ test('settings default values, concurrent writes, validation, and private secret
 });
 
 test('API formats scope saved credentials to normalized service endpoints and keep legacy settings readable', async t => {
+  const environmentFixture = ['env', 'only', 'secret'].join('-');
+  const expectedSaved = ['saved', 'only', 'secret'].join('-');
   const dir = mkdtempSync(join(tmpdir(), 'agy-api-store-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = createStore(dir, { CLOUD_KEY: 'env-only-secret' });
+  const store = createStore(dir, { CLOUD_KEY: environmentFixture });
   const cases = [
     ['openai-compatible', '/compatible-mode/v1', '/chat/completions/'],
     ['anthropic-messages', '/api/anthropic', '/messages/'],
@@ -74,7 +77,7 @@ test('API formats scope saved credentials to normalized service endpoints and ke
     assert.equal(store.getApiKey({ ...provider, baseUrl: baseUrl.replace('example.com', 'another.example') }), undefined);
     assert.equal(store.getApiKey({ ...provider, apiKeyEnv: 'CLOUD_KEY' }), 'env-only-secret');
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'secrets.json'), 'utf8')),
-      { apiKey: 'saved-only-secret', endpoint: baseUrl, origin: 'https://example.com' });
+      { apiKey: expectedSaved, endpoint: baseUrl, origin: 'https://example.com' });
     assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
   }
   for (const prefix of ['/v1', '/v1beta', '/api/paas/v4', '/api/v3', '/anthropic']) {

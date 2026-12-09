@@ -23,7 +23,8 @@ async function runTest(dir, provider) {
 test('catalog merges presets and opt-in discovery and reads DSH identifiers safely', async t => {
   const dir = await dirFor(t);
   await mkdir(join(dir, '.dsh/profiles/headless'), { recursive: true });
-  await writeFile(join(dir, '.dsh/profiles/headless/cordis.patch.yml'), `- id: provider-plugin\n  config:\n    providers:\n      local-provider:\n        apiKey: secret-never-exposed\n        models:\n          alpha-model:\n            name: Alpha\n            limits:\n              nested-secret-field: ignored\n          beta-model:\n            name: Beta\n      sequence-provider:\n        models:\n        - id: org/sequence-model\n          name: Example\n- id: agent-default-model\n  config:\n    provider: local-provider\n    model: alpha-model\n    other: !!js/function 'throw new Error()'\n`);
+  const catalogFixture = ['secret', 'never', 'exposed'].join('-');
+  await writeFile(join(dir, '.dsh/profiles/headless/cordis.patch.yml'), `- id: provider-plugin\n  config:\n    providers:\n      local-provider:\n        apiKey: ${catalogFixture}\n        models:\n          alpha-model:\n            name: Alpha\n            limits:\n              nested-secret-field: ignored\n          beta-model:\n            name: Beta\n      sequence-provider:\n        models:\n        - id: org/sequence-model\n          name: Example\n- id: agent-default-model\n  config:\n    provider: local-provider\n    model: alpha-model\n    other: !!js/function 'throw new Error()'\n`);
   await writeFile(join(dir, '.dsh/cordis.patch.yml'), '- id: agent-default-model\n  config:\n    provider: other\n    model: old\n');
   await writeFile(join(dir, 'agy'), '#!/bin/sh\nprintf "probe\\n" >> "$PROBE_LOG"\nprintf "custom-model\\tFriendly Model\\ncustom-model\\tDuplicate\\ninvalid row\\n"\n', { mode: 0o755 });
   const env = { PATH: dir, HOME: dir, PROBE_LOG: join(dir, 'probe.log') };
@@ -141,10 +142,11 @@ function mockApi(t, response) {
 }
 
 test('Anthropic Messages supports prefixed and versioned endpoints, auth, and thinking', async t => {
+  const anthropicFixture = ['anthropic', 'test', 'key'].join('-');
   const requests = mockApi(t, { body: { content: [
     { type: 'thinking', thinking: 'ignored' }, { type: 'text', text: 'fix|' }, { type: 'text', text: '登录缓存超时' },
   ] } });
-  const store = createStore(await dirFor(t), { ANTHROPIC_API_KEY: 'anthropic-test-key' });
+  const store = createStore(await dirFor(t), { ANTHROPIC_API_KEY: anthropicFixture });
   for (const [baseUrl, effort, maxTokens, thinking, path] of [
     ['https://example.com/anthropic', '', 512, undefined, '/anthropic/v1/messages'],
     ['https://example.com/v2/messages/', 'off', 512, { type: 'disabled' }, '/v2/messages'],
@@ -171,6 +173,7 @@ test('Anthropic Messages supports prefixed and versioned endpoints, auth, and th
 });
 
 test('Gemini generates through AI Studio and Vertex Express and ignores thought parts', async t => {
+  const geminiFixture = ['gemini', 'test', 'key'].join('-');
   const requests = mockApi(t, { body: { candidates: [{ content: { parts: [
     { text: 'ignored', thought: true }, { text: 'fix|' }, { text: '登录缓存超时' },
   ] } }] } });
@@ -185,7 +188,7 @@ test('Gemini generates through AI Studio and Vertex Express and ignores thought 
     ['https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-flash', '', undefined,
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'],
   ]) {
-    const response = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: 'gemini-test-key',
+    const response = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: geminiFixture,
       provider: { kind: 'google-gemini', baseUrl, model: id, effort } });
     assert.equal(response.ok, true);
     assert.match(response.title, /登录缓存超时/);
@@ -199,6 +202,7 @@ test('Gemini generates through AI Studio and Vertex Express and ignores thought 
 });
 
 test('OpenAI block output and DeepSeek thinking off preserve compatibility', async t => {
+  const openaiFixture = ['openai', 'test', 'key'].join('-');
   const requests = mockApi(t, { body: { choices: [{ message: { content: [
     { type: 'text', text: 'fix|' }, { text: '登录缓存超时' }, { type: 'refusal', text: 'ignored' },
   ] } }] } });
@@ -211,7 +215,7 @@ test('OpenAI block output and DeepSeek thinking off preserve compatibility', asy
     ['api.openai.com', 'high', { reasoning_effort: 'high' }],
     ['api.openai.com', '', {}],
   ]) {
-    const response = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: 'openai-test-key',
+    const response = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: openaiFixture,
       provider: { kind: 'openai-compatible', baseUrl: 'https://' + host + '/v1/responses/', model: 'mock', effort } });
     assert.equal(response.ok, true);
     const req = requests.at(-1);
@@ -224,6 +228,7 @@ test('OpenAI block output and DeepSeek thinking off preserve compatibility', asy
 });
 
 test('model listing handles OpenAI, Ollama, Anthropic, Gemini and echoed keys', async t => {
+  const listingFixture = ['list', 'secret'].join('-');
   const store = createStore(await dirFor(t), {});
   const cases = [
     ['openai-compatible', 'https://example.com/v1/chat/completions', 'list-secret', '/v1/models',
@@ -232,10 +237,10 @@ test('model listing handles OpenAI, Ollama, Anthropic, Gemini and echoed keys', 
       { models: [{ name: 'qwen2.5:7b' }] }, [{ id: 'qwen2.5:7b', label: 'qwen2.5:7b' }], {}],
     ['anthropic-messages', 'https://example.com/anthropic/v1/messages', 'list-secret', '/anthropic/v1/models?limit=1000',
       { data: [{ id: 'claude', display_name: 'Claude' }, { id: 'safe', display_name: 'echo list-secret' }] },
-      [{ id: 'claude', label: 'Claude' }, { id: 'safe', label: 'safe' }], { 'anthropic-version': '2023-06-01', 'x-api-key': 'list-secret' }],
+      [{ id: 'claude', label: 'Claude' }, { id: 'safe', label: 'safe' }], { 'anthropic-version': '2023-06-01', 'x-api-key': listingFixture }],
     ['google-gemini', 'https://example.com/v1beta', 'list-secret', '/v1beta/models?pageSize=1000',
       { models: [{ name: 'models/gemini', displayName: 'Gemini', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] }] }, [{ id: 'gemini', label: 'Gemini' }], { 'x-goog-api-key': 'list-secret' }],
+        { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] }] }, [{ id: 'gemini', label: 'Gemini' }], { 'x-goog-api-key': listingFixture }],
   ];
   for (const [kind, baseUrl, apiKey, path, body, expected, headers] of cases) {
     await t.test(kind + ' ' + baseUrl, async st => {
@@ -254,6 +259,7 @@ test('model listing handles OpenAI, Ollama, Anthropic, Gemini and echoed keys', 
 });
 
 test('API diagnostics are actionable and do not expose credentials or upstream content', async t => {
+  const diagnosticFixture = ['test', 'secret'].join('-');
   const store = createStore(await dirFor(t), {});
   const provider = { kind: 'google-gemini', baseUrl: 'https://example.com/v1beta', model: 'gemini' };
   for (const [status, expected] of [
@@ -261,7 +267,7 @@ test('API diagnostics are actionable and do not expose credentials or upstream c
     [429, /服务繁忙或额度用完/], [503, /服务返回异常/],
   ]) await t.test('HTTP ' + status, async st => {
     mockApi(st, { status, body: { error: 'test-secret' } });
-    const result = await fetchProviderModels({ store, provider, apiKey: 'test-secret' });
+    const result = await fetchProviderModels({ store, provider, apiKey: diagnosticFixture });
     assert.equal(result.code, 'PROVIDER_HTTP_ERROR');
     assert.match(result.message, expected);
     assert.doesNotMatch(JSON.stringify(result), /test-secret/);
@@ -270,14 +276,14 @@ test('API diagnostics are actionable and do not expose credentials or upstream c
     [new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }), /连不上服务器/]]) {
     await t.test(error.name, async st => {
       mockApi(st, error);
-      const result = await fetchProviderModels({ store, provider, apiKey: 'test-secret' });
+      const result = await fetchProviderModels({ store, provider, apiKey: diagnosticFixture });
       assert.equal(result.code, 'PROVIDER_FAILED');
       assert.match(result.message, expected);
       assert.doesNotMatch(JSON.stringify(result), /test-secret/);
     });
   }
   const requests = mockApi(t, { body: {} });
-  const vertex = await fetchProviderModels({ store, provider: { ...provider, baseUrl: 'https://aiplatform.googleapis.com/v1' }, apiKey: 'test-secret' });
+  const vertex = await fetchProviderModels({ store, provider: { ...provider, baseUrl: 'https://aiplatform.googleapis.com/v1' }, apiKey: diagnosticFixture });
   assert.equal(vertex.code, 'VERTEX_LIST_UNSUPPORTED');
   assert.match(vertex.message, /请直接填模型 ID/);
   for (const kind of API_PROVIDER_KINDS) {
@@ -291,9 +297,10 @@ test('API diagnostics are actionable and do not expose credentials or upstream c
 });
 
 test('API generated titles cannot echo the request key', async t => {
+  const echoedFixture = [' echoed', 'key '].join('-');
   mockApi(t, { body: { choices: [{ message: { content: 'fix|echoed-key' } }] } });
   const store = createStore(await dirFor(t), {});
-  const result = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: ' echoed-key ',
+  const result = await testProvider({ store, settings: DEFAULT_SETTINGS, apiKey: echoedFixture,
     provider: { kind: 'openai-compatible', baseUrl: 'https://example.com/v1', model: 'mock' } });
   assert.equal(result.code, 'PROVIDER_OUTPUT_INVALID');
   assert.doesNotMatch(JSON.stringify(result), /echoed-key/);

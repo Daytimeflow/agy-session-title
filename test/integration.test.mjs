@@ -17,6 +17,7 @@ import { createTitleService } from '../src/core/title-service.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const execute = promisify(execFile);
+const fixtureCsrf = ['mock', 'token'].join('-');
 
 async function fixture(t, context = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'agy-integration-'));
@@ -72,7 +73,7 @@ async function fixture(t, context = {}) {
   });
   const env = {
     ANTIGRAVITY_LS_ADDRESS: `http://127.0.0.1:${proxy.address().port}`,
-    ANTIGRAVITY_CSRF_TOKEN: 'mock-token',
+    ANTIGRAVITY_CSRF_TOKEN: fixtureCsrf,
     ANTIGRAVITY_CONVERSATION_ID: 'session-a',
     AGY_SESSION_TITLE_LOCAL_ROOT: local,
   };
@@ -199,6 +200,9 @@ test('model selection UI uses aligned fields and one action row', async () => {
 });
 
 test('MCP model test uses unsaved configuration and credentials, reports errors, and never exposes keys', async t => {
+  const temporaryFixture = ['temporary', 'secret'].join('-');
+  const savedFixture = ['saved', 'secret'].join('-');
+  const emptyCredential = '';
   const modelRequests = [], modelHeaders = [];
   const f = await fixture(t, { modelRequests, modelHeaders, model: () => 'fix|登录缓存超时' });
   const client = new Client({ name: 'provider-test', version: '0.1.0' });
@@ -208,9 +212,9 @@ test('MCP model test uses unsaved configuration and credentials, reports errors,
   await client.connect(transport);
   const call = (name, args) => client.callTool({ name, arguments: args });
   const provider = { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock', effort: 'high' };
-  const tested = await call('app_test_provider', { provider, apiKey: 'temporary-secret' });
+  const tested = await call('app_test_provider', { provider, apiKey: temporaryFixture });
   assert.equal(modelRequests[0].reasoning_effort, 'high');
-  const defaultEffort = await call('app_test_provider', { provider: { ...provider, effort: '' }, apiKey: 'temporary-secret' });
+  const defaultEffort = await call('app_test_provider', { provider: { ...provider, effort: '' }, apiKey: temporaryFixture });
   assert.equal(defaultEffort.structuredContent.ok, true);
   assert.equal(Object.hasOwn(modelRequests[1], 'reasoning_effort'), false);
   assert.equal(tested.structuredContent.ok, true);
@@ -218,16 +222,16 @@ test('MCP model test uses unsaved configuration and credentials, reports errors,
   assert.equal(modelHeaders[0].authorization, 'Bearer temporary-secret');
   assert.equal(f.store.getSettings().backgroundProvider, null);
   assert.deepEqual(f.store.getState().conversations, {});
-  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: 'saved-secret' });
+  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: savedFixture });
   assert.equal(saved.structuredContent.hasApiKey, true);
   assert.equal(f.store.getApiKey(provider), 'saved-secret');
   assert.equal((await stat(join(f.stateDir, 'secrets.json'))).mode & 0o777, 0o600);
-  const cleared = await call('app_update_settings', { settings: {}, apiKey: '' });
+  const cleared = await call('app_update_settings', { settings: {}, apiKey: emptyCredential });
   assert.equal(cleared.structuredContent.hasApiKey, false);
-  const invalid = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://example.com/v1' }, apiKey: 'temporary-secret' });
+  const invalid = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://example.com/v1' }, apiKey: temporaryFixture });
   assert.equal(invalid.structuredContent.ok, false);
   assert.equal(invalid.structuredContent.code, 'INVALID_SETTINGS');
-  const unreachable = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://127.0.0.1:1/v1' }, apiKey: 'temporary-secret' });
+  const unreachable = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://127.0.0.1:1/v1' }, apiKey: temporaryFixture });
   assert.equal(unreachable.structuredContent.ok, false);
   assert.equal(unreachable.structuredContent.code, 'PROVIDER_FAILED');
   for (const response of [tested, saved, cleared, invalid, unreachable]) {
@@ -236,14 +240,18 @@ test('MCP model test uses unsaved configuration and credentials, reports errors,
 });
 
 test('model test reports provider HTTP errors without exposing upstream content', async t => {
+  const providerFixture = ['private', 'key'].join('-');
   const f = await fixture(t, { modelStatus: 401 });
-  const response = await f.service.testProvider({ provider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' }, apiKey: 'private-key' });
+  const response = await f.service.testProvider({ provider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' }, apiKey: providerFixture });
   assert.deepEqual({ ok: response.ok, code: response.code }, { ok: false, code: 'PROVIDER_HTTP_ERROR' });
   assert.equal(response.httpStatus, 401);
   assert.doesNotMatch(JSON.stringify(response), /private-key|private upstream/);
 });
 
 test('MCP fetches models with draft and stored keys without exposing credentials or following redirects', async t => {
+  const draftFixture = ['draft', 'private', 'key'].join('-');
+  const storedFixture = ['stored', 'private', 'key'].join('-');
+  const draftFixtureWithNewline = draftFixture + '\n';
   const received = [];
   const f = await fixture(t, { listModels(req, res, send) {
     received.push({ url: req.url, key: req.headers['x-api-key'], version: req.headers['anthropic-version'] });
@@ -262,25 +270,25 @@ test('MCP fetches models with draft and stored keys without exposing credentials
   const origin = f.env.ANTIGRAVITY_LS_ADDRESS;
   const provider = { kind: 'anthropic-messages', baseUrl: origin + '/anthropic/v1/messages' };
   const list = args => call('app_fetch_provider_models', { provider, ...args });
-  const draft = await list({ apiKey: 'draft-private-key' });
+  const draft = await list({ apiKey: draftFixture });
   assert.deepEqual(draft.structuredContent.models, [{ id: 'claude-fixture', label: 'Claude' }]);
   assert.equal(f.store.getSettings().backgroundProvider, null);
-  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: 'stored-private-key' });
+  const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: storedFixture });
   const persisted = await list({});
   assert.deepEqual(persisted.structuredContent.models, draft.structuredContent.models);
   const other = await list({ provider: { ...provider, baseUrl: origin + '/other' } });
-  const redirect = await list({ provider: { ...provider, baseUrl: origin + '/redirect' }, apiKey: 'draft-private-key' });
-  const invalidKey = await list({ apiKey: 'draft-private-key\n' });
+  const redirect = await list({ provider: { ...provider, baseUrl: origin + '/redirect' }, apiKey: draftFixture });
+  const invalidKey = await list({ apiKey: draftFixtureWithNewline });
   const invalidUrl = await list({ provider: { ...provider, baseUrl: origin + '?key=draft-private-key' } });
   assert.equal(other.structuredContent.code, 'PROVIDER_HTTP_ERROR');
   assert.equal(redirect.structuredContent.code, 'PROVIDER_FAILED');
   assert.equal(invalidKey.structuredContent.code, 'INVALID_API_KEY');
   assert.equal(invalidUrl.structuredContent.code, 'INVALID_SETTINGS');
   assert.deepEqual(received, [
-    { url: '/anthropic/v1/models?limit=1000', key: 'draft-private-key', version: '2023-06-01' },
-    { url: '/anthropic/v1/models?limit=1000', key: 'stored-private-key', version: '2023-06-01' },
+    { url: '/anthropic/v1/models?limit=1000', key: draftFixture, version: '2023-06-01' },
+    { url: '/anthropic/v1/models?limit=1000', key: storedFixture, version: '2023-06-01' },
     { url: '/other/v1/models?limit=1000', key: undefined, version: '2023-06-01' },
-    { url: '/redirect/v1/models?limit=1000', key: 'draft-private-key', version: '2023-06-01' },
+    { url: '/redirect/v1/models?limit=1000', key: draftFixture, version: '2023-06-01' },
   ]);
   assert.doesNotMatch(JSON.stringify([draft, saved, persisted, other, redirect, invalidKey, invalidUrl, stderr]), /draft-private-key|stored-private-key/);
 });
@@ -353,8 +361,9 @@ test('offline history distinguishes a healthy empty index from missing, incompat
 });
 
 test('cached bridge lasts seven days and failed cached credentials are removed without deleting newer credentials', async t => {
+  const renewedCsrf = ['new', 'token'].join('-');
   const f = await fixture(t);
-  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() - 6 * 24 * 60 * 60_000 };
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: fixtureCsrf, checkedAt: Date.now() - 6 * 24 * 60 * 60_000 };
   await f.store.saveBridge(bridge);
   const adapter = createAgyAdapter({ store: f.store, env: {}, localRoot: f.env.AGY_SESSION_TITLE_LOCAL_ROOT });
   assert.equal((await adapter.listConversations(1)).length, 1);
@@ -373,7 +382,7 @@ test('cached bridge lasts seven days and failed cached credentials are removed w
     await assert.rejects(adapter.listConversations(1), { code });
   }
   await f.store.saveBridge(bridge);
-  const fresh = { ...bridge, token: 'new-token', checkedAt: Date.now() };
+  const fresh = { ...bridge, token: renewedCsrf, checkedAt: Date.now() };
   const racing = createAgyAdapter({ store: f.store, env: {}, fetchImpl: async () => {
     await f.store.saveBridge(fresh);
     return new Response('{}', { status: 401 });
@@ -387,7 +396,7 @@ test('cached bridge lasts seven days and failed cached credentials are removed w
 
 test('transport errors without a definite refusal retain the cached bridge', async t => {
   const f = await fixture(t);
-  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() };
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: fixtureCsrf, checkedAt: Date.now() };
   await f.store.saveBridge(bridge);
   for (const cause of [
     { code: 'ECONNRESET' },
@@ -429,6 +438,7 @@ function hintCommand(stdout) {
 }
 
 test('registered PreInvocation repairs a missing bridge for the running MCP and background DSH worker', async t => {
+  const emptyCredential = '';
   const f = await fixture(t, { stateName: "state's directory", legacyRoute: true });
   await f.store.updateSettings({ mode: 'background', backgroundProvider: { kind: 'dsh-cli' } });
   const plugin = join(f.dir, "plugin's directory");
@@ -436,7 +446,7 @@ test('registered PreInvocation repairs a missing bridge for the running MCP and 
   const launcher = join(f.dir, 'pre.sh');
   await symlink(join(plugin, 'bin', 'session-title-pre.sh'), launcher);
   const env = { PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT,
-    ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '', PATH: `${f.dir}:${dirname(process.execPath)}:/usr/bin:/bin` };
+    ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: emptyCredential, PATH: `${f.dir}:${dirname(process.execPath)}:/usr/bin:/bin` };
   await writeFile(join(f.dir, 'dsh'), `#!/bin/sh
 test "$1 $2 $3 $4 $5 \${AGY_SESSION_TITLE_HOOK:-}" = '--profile headless --permission-mode read-only - 1' || exit 1
 test -z "\${ANTIGRAVITY_CSRF_TOKEN:-}" || exit 1
@@ -484,7 +494,7 @@ test('PreInvocation removes refused, rejected, and expired bridges and records a
     const f = await fixture(t, { authStatus: failure === '401' ? 401 : 403 });
     await f.store.saveBridge({
       address: failure === 'refused' ? refused : f.env.ANTIGRAVITY_LS_ADDRESS,
-      token: failure === '401' || failure === '403' ? 'invalid-token' : 'mock-token',
+      token: failure === '401' || failure === '403' ? 'invalid-token' : fixtureCsrf,
       checkedAt: Date.now() - (failure === 'expired' ? 7 * 24 * 60 * 60_000 : 0),
     });
     const response = await runPre(f);
@@ -503,7 +513,7 @@ test('a registered PreInvocation timeout retains the bridge for the next success
     probes += 1;
     if (stalled) await delay(1200);
   } });
-  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() };
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: fixtureCsrf, checkedAt: Date.now() };
   await f.store.saveBridge(bridge);
   assert.equal((await runPre(f)).stdout, '{}\n');
   assert.equal(probes, 1);

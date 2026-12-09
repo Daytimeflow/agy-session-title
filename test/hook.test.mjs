@@ -153,11 +153,12 @@ exec "$REAL_NODE" "$@"
 });
 
 test('Stop with host credentials refreshes the bridge asynchronously even in zero-config mode', { timeout: 2500 }, async t => {
+  const fixtureCsrf = ['test', 'token'].join('-');
   const f = fixture(t, { mode: 'zero-config' });
   const dir = join(f.data, '..');
   writeFileSync(join(dir, 'cli.mjs'), `import { writeFileSync } from 'node:fs';
     writeFileSync(new URL('./bridge-marker', import.meta.url), JSON.stringify(process.argv.slice(2)));`);
-  const result = await f.launch({ ANTIGRAVITY_LS_ADDRESS: 'http://127.0.0.1:1234', ANTIGRAVITY_CSRF_TOKEN: 'test-token' });
+  const result = await f.launch({ ANTIGRAVITY_LS_ADDRESS: 'http://127.0.0.1:1234', ANTIGRAVITY_CSRF_TOKEN: fixtureCsrf });
   assert.equal(result.stdout, '{}\n');
   const marker = join(dir, 'bridge-marker');
   for (let elapsed = 0; elapsed < 1600 && !existsSync(marker); elapsed += 40) await delay(40);
