@@ -13,10 +13,10 @@ function smallJson(dir, name, cap) {
 }
 
 async function onStop() {
-  if (process.env.AGY_SESSION_TITLE_HOOK === '1') return;
-  const dir = process.env.PLUGIN_DATA;
-  if (!dir) return;
-  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
+  if (AGY_SESSION_TITLE_HOOK === '1' || !dir) return;
+  // Refresh the write bridge independently of the title generation mode.
+  if (ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN) {
     const { spawn } = await import('node:child_process');
     const bridge = spawn(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), '--cache-ls'], {
       detached: true, stdio: 'ignore', env: { ...process.env, AGY_SESSION_TITLE_HOOK: '1' },
@@ -61,7 +61,20 @@ async function onStop() {
   worker.unref();
 }
 
+async function onPre() {
+  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
+  if (AGY_SESSION_TITLE_HOOK === '1' || !PLUGIN_DATA || (ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN)) return;
+  if (smallJson(PLUGIN_DATA, 'settings.json', 16 * 1024)?.enabled === false) return;
+  // Reuse the CLI bundle so Stop keeps its lightweight entry point.
+  const { preInvocation } = await import(new URL('./cli.mjs', import.meta.url));
+  return preInvocation(PLUGIN_DATA);
+}
+
 if (isMain(import.meta.url)) {
-  try { await onStop(); } catch { /* A stop hook always permits the host to stop. */ }
-  process.stdout.write('{}\n');
+  let result;
+  try {
+    if (process.argv[2] === '--pre') result = await onPre();
+    else await onStop();
+  } catch { /* Hooks always allow the host to proceed. */ }
+  process.stdout.write(JSON.stringify(result ?? {}) + '\n');
 }

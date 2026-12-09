@@ -124,6 +124,8 @@ small { font-size: 12px; }
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
 }
+.connection-copy { flex-basis: 100%; overflow-wrap: anywhere; }
+.connection-copy p { margin: 4px 0 0; }
 
 .views {
   position: relative;
@@ -304,7 +306,7 @@ button.primary {
 }
 
 button.primary:not(:disabled):hover { background: var(--cobalt); text-decoration: underline; }
-button:disabled, input:disabled, select:disabled { opacity: 0.6; cursor: default; }
+button:disabled, button[aria-disabled="true"], input:disabled, select:disabled { opacity: 0.6; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #policy[tabindex="0"]:focus:not(:focus-visible),
 #history[tabindex="0"]:focus:not(:focus-visible),

@@ -1,0 +1,168 @@
+<p align="center"><img src="assets/logo.svg" width="80" alt="Session Title logo"><br></p>
+<h1 align="center">Session Title</h1>
+<p align="center">Name Antigravity conversations without extra configuration. Manual edits are protected.<br>Preview, apply, and undo changes to conversation history.</p>
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
+<p align="center">
+  <a href="https://github.com/Daytimeflow/agy-session-title/releases"><img src="https://img.shields.io/github/v/release/Daytimeflow/agy-session-title?style=flat-square&amp;label=Release" alt="Release"></a>
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-blue?style=flat-square" alt="Platform: macOS | Linux">
+  <img src="https://img.shields.io/badge/Node.js-22%2B-green?style=flat-square" alt="Node.js 22+">
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License: MIT">
+</p>
+<p align="center"><a href="#what-problem-does-it-solve">The problem</a> · <a href="#installation">Installation</a> · <a href="#naming-modes-and-features">Features</a> · <a href="#who-is-it-for">Who it's for</a> · <a href="#faq">FAQ</a> · <a href="#-about">About</a></p>
+<p align="center"><img src="assets/hero-promo.png" alt="Session Title before and after automatic naming" width="100%"></p>
+
+## What problem does it solve?
+
+After a few days of coding in Antigravity, a long list of conversations can be hard to navigate. Session Title gives them recognizable names such as `🐛 Fix｜Search cache expiry`.
+
+- **Works out of the box**: by default, the current conversation assistant proposes a title; no separate model account is needed.
+- **Asynchronous background option**: the Stop hook returns before a separate worker runs. Actual timing depends on the model and connection.
+- **Manual edits are protected**: a detected manual change to a tracked title locks it. You can step back through up to five previous titles per conversation.
+- **Organize history in batches**: preview and select suggestions before applying them, then undo the most recent batch if needed.
+
+## Installation
+
+You need **macOS or Linux, Bash, and Node.js 22+**. The launchers skip older Node versions and continue looking for a suitable one. Antigravity App **2.34.0+** supports the interactive panel; text-only clients can use MCP tools or the CLI. Native Windows is not currently supported.
+
+### Option A: Release archive (recommended)
+
+Download the `.zip` or `.tar.gz` and its matching `.sha256` from [v0.2.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.2.0). Verify and extract the archive, then run from the extracted directory:
+
+```sh
+./scripts/install.sh
+```
+
+The archive contains the runtime bundles; no `npm install` is needed. If the `agy` CLI is available, the script validates the plugin strictly and installs it. Otherwise it copies files to `~/.gemini/config/plugins/agy-session-title`; reload plugins or restart the App afterward. You can also choose the extracted directory in **Customizations → Installed → Install from local directory** in the App.
+
+### Option B: Clone the source
+
+```sh
+git clone https://github.com/Daytimeflow/agy-session-title.git && cd agy-session-title && ./scripts/install.sh
+```
+
+For development, `./scripts/install.sh --symlink` links the checkout so it can follow `git pull`; rebuild when source changes affect generated bundles. Manual installation does not overwrite an existing destination.
+
+### First use: trigger a title and check the result
+
+1. Open **Session Title** from the App's Plugins menu, or ask the assistant to call `open_session_title_panel`.
+2. Start a new conversation and send a specific request. Look for a title such as `🐛 Fix｜Search cache expiry`. The default mode relies on the conversation assistant to perform the naming, so success is not guaranteed on every request.
+3. Run `bin/agy-title-cli.mjs --status` from the plugin directory to inspect connection and worker status. Add `--conversation-id YOUR_ID` when needed, or `--surface cli` for the CLI profile in a separate shell. App and CLI profiles can use different data directories.
+
+<details>
+<summary><strong>Updates, uninstall, CLI diagnostics, and local development</strong></summary>
+
+To update, download and extract the new release and install it again. If a manual installation destination already exists, uninstall the old plugin first. For a symlink installation, update the checkout and rebuild if necessary. Reload plugins or restart the App.
+
+```sh
+./scripts/uninstall.sh              # keep settings, rollback records, and cached credentials
+./scripts/uninstall.sh --purge-data # also delete standard App and CLI plugin data
+```
+
+The uninstall script removes Session Title symlinks and copies with the install marker. For older unmarked installations made through Antigravity, uninstall from the App's installed plugins list or run `agy plugin uninstall agy-session-title`.
+
+`--purge-data` removes `~/.gemini/antigravity/plugin_data/agy-session-title` and `~/.gemini/antigravity-cli/plugin_data/agy-session-title`, including settings, state, rollback records, bridge cache, and saved API keys. Custom data paths and keys in environment variables are preserved. Use `--dir PATH` for a custom installation path.
+
+```sh
+bin/agy-title-cli.mjs --status
+bin/agy-title-cli.mjs --get-settings
+bin/agy-title-cli.mjs --set-settings '{"dynamicHistoryRetitle":true}'
+your-secret-command | bin/agy-title-cli.mjs --set-settings '{}' --api-key-stdin
+bin/agy-title-cli.mjs --cache-ls
+bin/agy-title-cli.mjs --preview-history --filter unformatted
+bin/agy-title-cli.mjs --apply-history reviewed-titles.json
+bin/agy-title-cli.mjs --rollback
+```
+
+Run `--cache-ls` in an active Antigravity session that has the LS environment variables, for example through the assistant's `run_command`. Review the preview and put selected items in JSON before applying. `expectedTitle` helps avoid overwriting subsequent changes:
+
+```json
+[{"conversationId":"YOUR_ID","expectedTitle":"Old title","title":"🐛 Fix｜Search cache expiry"}]
+```
+
+For local development and checks:
+
+```sh
+npm ci
+npm run build
+npm test
+agy plugin validate . --strict
+npm run package:release
+```
+
+</details>
+
+## Naming modes and features
+
+- **`zero-config` (default)**: the current conversation assistant proposes a title through MCP, without a separate model account. The Stop hook returns immediately.
+- **`background`**: a separate worker names the conversation after a reply. The panel detects local `agy`, `codex`, and `dsh` CLIs; use an installed, authenticated tool. Alternatively, configure an OpenAI-compatible, Anthropic Messages, or Gemini API, or local Ollama / LM Studio. API URLs must use HTTPS or loopback HTTP; local Ollama and LM Studio can work without a key.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `enabled` | On | Controls automatic naming and history organization; manual rename and batch undo remain available. |
+| `mode` | `zero-config` | Chooses the current assistant or an independent background model. |
+| `autoTitle` | On | Names a new unformatted conversation after its first human message. |
+| `dynamicRetitle` | Off | Reassesses a tracked title when the topic materially changes. |
+| `dynamicHistoryRetitle` | Off | Allows automatic naming or renaming of resumed older conversations and further retitling of tracked history. Manual history preview is independent of this setting but still requires `enabled`. |
+| `lockUserEditedTitle` | On | Locks a tracked title when a manual replacement is detected. |
+| `locale` | `auto` | Uses Chinese labels for Chinese or Japanese messages and English labels for English or Russian messages; `zh` / `en` override the label. The theme follows the message language. |
+| `maxBytes` | `80` | Maximum UTF-8 bytes for the entire title; accepts 24–80. |
+
+Titles use the format “emoji Type｜Theme”:
+
+| Type | Chinese example | English example |
+| --- | --- | --- |
+| `feature` | ✨ 功能｜添加搜索 | ✨ Feature｜Add search |
+| `design` | 🎨 设计｜设置页面 | 🎨 Design｜Settings page |
+| `fix` | 🐛 修复｜缓存失效 | 🐛 Fix｜Cache expiry |
+| `optimize` | ⚡ 优化｜查询速度 | ⚡ Optimize｜Query speed |
+| `release` | 🚀 发布｜部署清单 | 🚀 Release｜Deployment checklist |
+| `explore` | 🔍 探索｜插件接口 | 🔍 Explore｜Plugin API |
+| `docs` | 📝 文档｜安装指南 | 📝 Docs｜Install guide |
+| `research` | 🔬 研究｜索引方案 | 🔬 Research｜Index options |
+
+The panel previews up to 50 recent top-level conversations using local rules or model suggestions. A model failure may produce a suggestion marked `heuristic`. A batch snapshot is saved before applying changes; undo preserves later edits and locks. In **全部未锁定**, you can restore previous titles one step at a time. Unlock a locked conversation first; restoring requires a write connection.
+
+<details>
+<summary><strong>Connection bridge, privacy, and security boundaries</strong></summary>
+
+Writing titles requires an active Antigravity language server and `ANTIGRAVITY_LS_ADDRESS` plus `ANTIGRAVITY_CSRF_TOKEN`. A successful `--cache-ls` stores credentials in `ls_bridge.json` in the plugin data directory, with mode `0600` and a maximum lifetime of seven days. When the bridge is missing, expired, rejected, or unreachable, the PreInvocation hook can prompt for renewal through an active session; prompts for the same session have a five-minute cooldown. Do not share the cache file.
+
+A saved API key is stored in `secrets.json` with mode `0600` and bound to the configured endpoint; an old saved key is not sent to a new endpoint. The panel only reports whether a key exists. Keep the service path, such as `/v1`, in the Base URL. You can test an unsaved configuration in the panel; the test sends a sample message to the selected service.
+
+First-title generation sends the first human message, truncated to 4096 UTF-8 bytes. Dynamic retitling sends the current title and the first and most recent human messages, up to eight messages and 1400 bytes each. Model-assisted history preview also sends relevant human messages to the selected model. `codex` and `dsh` receive prompts over stdin; due to the current CLI protocol, `agy` receives its prompt via `-p`, which can be visible in local process information. Decide whether your message content is appropriate to send before using an external service.
+
+The **一键连接写入** button appears only in conversation views where the host supports sending messages. If you opened the standalone global panel from the Plugins menu, send a message in an active conversation to trigger renewal, or run `bin/agy-title-cli.mjs --cache-ls` in that session. The panel rechecks automatically, and **重新检测** checks on demand. If LS is unavailable but the local `conversation_summaries.db` is readable, the panel may still show a read-only snapshot. Missing, inaccessible, incompatible, and unreadable indexes are reported separately. The index uses Node's read-only SQLite API or the `sqlite3` executable when the built-in module is unavailable. Writing and restoring still require a connection.
+
+</details>
+
+## Who is it for?
+
+**A good fit** if you open many coding conversations in Antigravity, want to find them later, and prefer to review batch changes yourself.
+
+**Not a good fit** if you need native Windows support or a standalone manager for all chat histories. If you do not want relevant messages sent to a selected background model, use the default mode and local-rule preview instead.
+
+## FAQ
+
+**Do I need an API key?** No. The default `zero-config` mode uses the current assistant. Background mode needs an available local CLI or model API; local Ollama / LM Studio can work without a key.
+
+**Why wasn't a new conversation named?** Check that the plugin is enabled, the conversation contains a real human message, the assistant performed the naming, and the LS write connection is available. Inspect `--status`. A background model failure may fall back to a local-rule suggestion.
+
+**Will a manual title be overwritten?** By default, a detected manual replacement of a tracked title is locked. You can unlock it in the panel. Do not assume an untracked title has already been automatically locked.
+
+**Does history organization change titles immediately?** No. Preview, select, then apply. The preview covers up to 50 recent top-level conversations. Undoing the latest batch protects later edits and locks.
+
+**What if the panel is disconnected?** Use **一键连接写入** in a conversation view that supports sending messages. From the standalone Plugins panel, return to an active conversation and send a message or run `bin/agy-title-cli.mjs --cache-ls` there.
+
+**Does uninstall delete conversations and settings?** By default it removes the plugin and keeps settings, rollback records, and cached credentials. `--purge-data` removes the standard plugin data directories listed above, not the Antigravity conversation database.
+
+**Where can I report a problem?** Open an [issue](https://github.com/Daytimeflow/agy-session-title/issues) with your OS, Node version, and sanitized error details. Do not upload keys or bridge caches.
+
+## 🌟 About
+
+I'm Daytimeflow. I make open-source tools for the small, recurring problems in everyday development. If this one helps, a Star is always welcome.
+
+[More open-source tools → Daytimeflow](https://github.com/Daytimeflow) · [MIT License](LICENSE)
+
+Thanks to the upstream references: [DSH title engine](https://github.com/MichengAI/dsh-codex-ui/blob/main/src/session-title.ts), [DSH all-prompts policy](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/session-title-all-prompts-llm/src/index.ts), [Antigravity plugin documentation](https://antigravity.google/docs/build-plugins/), and [MCP Apps documentation](https://antigravity.google/docs/mcp-apps/).
+
+<!-- Add real social media links here after the articles or videos are published. -->

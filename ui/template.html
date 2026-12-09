@@ -24,13 +24,18 @@
       </div>
     </header>
     <div id="connection-detail" class="connection-banner" hidden>
-      <span>当前为只读预览，未连接桌面端写入凭证</span>
-      <button id="authorize" class="primary" type="button" hidden>一键连接写入</button>
-      <span id="authorize-hint" class="muted" hidden>请在当前对话中让助手连接写入通道</span>
-      <button id="recheck" type="button">重新检测</button>
+      <div class="connection-copy" role="status" aria-atomic="true">
+        <strong id="connection-reason"></strong>
+        <p id="connection-repair" class="muted"></p>
+        <p id="index-diagnosis" class="muted" hidden></p>
+      </div>
+      <div class="actions">
+        <button id="authorize" class="primary" type="button" hidden>一键连接写入</button>
+        <button id="recheck" type="button">重新检测</button>
+      </div>
     </div>
     <div class="views" role="tablist" aria-label="面板视图">
-      <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0">命名设置</button>
+      <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0">策略与开关</button>
       <button type="button" id="tab-history" role="tab" data-view="history" aria-controls="history" aria-selected="false" tabindex="-1">整理历史会话 <span id="history-count" class="count-pill"></span></button>
     </div>
     <div class="feedback-region" role="status" aria-live="polite" aria-atomic="true">

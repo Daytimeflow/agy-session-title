@@ -5,6 +5,22 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { automaticPolicy, createStore, DEFAULT_SETTINGS, endpointScope, observeTitle, parseSettingsPatch } from '../src/core/store.mjs';
 
+test('bridge hint timestamps expire independently and legacy hints can retry', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bridge-hints-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let now = 1_000_000;
+  const store = createStore(dir, {}, { clock: () => now, bridgeHintCooldownMs: 90_000 });
+  writeFileSync(join(dir, 'bridge-hint.json'), JSON.stringify({ conversationIds: ['old'], hintedAt: now }), { mode: 0o600 });
+  now += 45_000;
+  assert.equal(await store.claimBridgeHint('old'), false);
+  assert.equal(await store.claimBridgeHint('another'), true);
+  now += 45_000;
+  assert.equal(await store.claimBridgeHint('old'), true);
+  now += 45_000;
+  assert.equal(await store.claimBridgeHint('old'), false);
+  assert.equal(await store.claimBridgeHint('another'), true);
+});
+
 test('settings default values, concurrent writes, validation, and private secret isolation', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-store-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

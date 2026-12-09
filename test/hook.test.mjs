@@ -113,6 +113,18 @@ test('the registered shell hook acknowledges Stop without waiting for Node start
   writeFileSync(join(plugin, 'bin', 'find-node.sh'), readFileSync(new URL('../bin/find-node.sh', import.meta.url)));
   writeFileSync(join(dist, 'hook.mjs'), readFileSync(new URL('../dist/hook.mjs', import.meta.url)));
   const marker = join(dist, 'finished');
+  const gate = join(dist, 'allow-version-probe');
+  writeFileSync(join(plugin, 'bin/node'), `#!/bin/bash
+if [[ $1 == -v ]]; then
+  for ((i = 0; i < 80; i++)); do
+    [[ ! -f $PROBE_GATE ]] || break
+    sleep .01
+  done
+  [[ -f $PROBE_GATE ]] || exit 1
+  printf 'ready\n' > "$PROBE_GATE.used"
+fi
+exec "$REAL_NODE" "$@"
+`, { mode: 0o755 });
   writeFileSync(join(dist, 'worker.mjs'), `
     import { writeFileSync } from 'node:fs';
     await new Promise(resolve => setTimeout(resolve, 400));
@@ -122,6 +134,7 @@ test('the registered shell hook acknowledges Stop without waiting for Node start
   const started = performance.now();
   const outcome = await new Promise((resolve, reject) => {
     const child = spawn('/bin/bash', [script], { env: { ...process.env, AGY_SESSION_TITLE_HOOK: '',
+      PATH: `${join(plugin, 'bin')}:${process.env.PATH}`, PROBE_GATE: gate, REAL_NODE: process.execPath,
       PLUGIN_DATA: f.data, PLUGIN_ROOT: plugin }, stdio: ['pipe', 'pipe', 'pipe'] });
     let text = '';
     child.stdout.on('data', chunk => { text += chunk; });
@@ -132,10 +145,11 @@ test('the registered shell hook acknowledges Stop without waiting for Node start
   const elapsed = performance.now() - started;
   assert.deepEqual(outcome, { code: 0, text: '{}\n' });
   t.diagnostic(`Registered Stop command process round trip: ${elapsed.toFixed(1)} ms`);
-  assert.ok(elapsed < 50, 'The registered Stop hook should return within 50 ms.');
   assert.equal(existsSync(marker), false);
+  writeFileSync(gate, '');
   for (let elapsed = 0; elapsed < 1600 && !existsSync(marker); elapsed += 40) await delay(40);
   assert.equal(readFileSync(marker, 'utf8'), '1');
+  assert.equal(readFileSync(gate + '.used', 'utf8'), 'ready\n');
 });
 
 test('Stop with host credentials refreshes the bridge asynchronously even in zero-config mode', { timeout: 2500 }, async t => {

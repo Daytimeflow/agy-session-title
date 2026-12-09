@@ -331,7 +331,7 @@ async function callProvider(store, provider, prompt, signal, apiKey) {
         '--settings', '{"pluginsDisabled":true}', ...(resolved ? ['--model', resolved] : []), '-p', cliPrompt];
     } else if (provider.kind === 'codex-cli') {
       command = 'codex'; args = ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-rules', '--sandbox', 'read-only',
-        ...(provider.model ? ['-m', provider.model] : []), ...(provider.effort ? ['-c', `model_reasoning_effort="${provider.effort}"`] : []), cliPrompt];
+        ...(provider.model ? ['-m', provider.model] : []), ...(provider.effort ? ['-c', `model_reasoning_effort="${provider.effort}"`] : []), '-'];
     } else if (provider.kind === 'dsh-cli') {
       command = 'dsh'; args = ['--profile', 'headless'];
       if (provider.model || provider.effort) {
@@ -345,9 +345,16 @@ async function callProvider(store, provider, prompt, signal, apiKey) {
           ...(provider.effort && { reasoningEffort: provider.effort }) } }]), { mode: 0o600 });
         args.push('--patch', patchPath);
       }
-      args.push('--permission-mode', 'read-only', cliPrompt);
+      args.push('--permission-mode', 'read-only', '-');
     } else throw new PluginError('PROVIDER_UNCONFIGURED', 'Choose a model provider.');
-    const { stdout } = await run(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    const childRun = run(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    if (command === 'codex' || command === 'dsh') {
+      // A CLI that exits early can close the input pipe before consuming the prompt.
+      // The execFile result still reports the exit, timeout, and launch errors.
+      childRun.child.stdin.on('error', () => {});
+      childRun.child.stdin.end(cliPrompt);
+    }
+    const { stdout } = await childRun;
     return stdout.trim();
   } finally {
     await rm(cwd, { recursive: true, force: true });

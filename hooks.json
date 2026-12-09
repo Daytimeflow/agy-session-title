@@ -1,5 +1,12 @@
 {
   "Session Title": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bash ./bin/session-title-pre.sh",
+        "timeout": 5
+      }
+    ],
     "Stop": [
       {
         "type": "command",

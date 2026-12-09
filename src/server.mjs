@@ -2,14 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './entry.mjs';
+import { cacheBridgeCommand } from './bridge-command.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { createAgyAdapter, localDataRoot } from './core/agy-adapter.mjs';
+import { createAgyAdapter, isBridgeIssue, localDataRoot } from './core/agy-adapter.mjs';
 import { createStore, dataDirectory, errorDetails, providerSchema, settingsPatch } from './core/store.mjs';
 import { createTitleService } from './core/title-service.mjs';
 import { TYPES } from './core/title-engine.mjs';
+import packageInfo from '../package.json' with { type: 'json' };
 
 export const APP_URI = 'ui://agy-session-title/app.html';
 const id = z.string().max(128);
@@ -30,10 +32,19 @@ function result(value, isError = false) {
 }
 
 export function createMcpServer({ store, adapter, env = process.env, htmlUrl = new URL('./app.html', import.meta.url) }) {
-  const server = new McpServer({ name: 'agy-session-title', version: '0.1.0' });
+  const server = new McpServer({ name: 'agy-session-title', version: packageInfo.version });
   const service = createTitleService({ store, adapter, env });
   const both = ['model', 'app'];
   const appOnly = ['app'];
+
+  async function connectionStatus() {
+    try {
+      await adapter.listConversations(1);
+      return { connected: true };
+    } catch (error) {
+      return { connected: false, ...errorDetails(error) };
+    }
+  }
 
   function tool(name, title, description, inputSchema, visibility, action, metadata = {}) {
     const config = {
@@ -50,11 +61,10 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
   tool('open_session_title_panel', 'Session Title', 'Open the policies and history panel.', {}, both,
     async () => {
       let message = 'Session Title is available in Antigravity App. In a text client, use get_title_status or the plugin CLI.';
-      try { await adapter.listConversations(1); } catch (error) {
-        if (error.code === 'LS_ENV_MISSING') {
-          const cli = fileURLToPath(new URL('../bin/agy-title-cli.mjs', import.meta.url));
-          message += ` LS_ENV_MISSING: use run_command in the current session to run node ${JSON.stringify(cli)} --cache-ls, then refresh the panel; or run get_title_status.`;
-        }
+      const ls = await connectionStatus();
+      if (isBridgeIssue(ls.code)) {
+        const cli = fileURLToPath(new URL('../bin/agy-title-cli.mjs', import.meta.url));
+        message += ` ${ls.code}: if run_command is available, run ${cacheBridgeCommand(cli)} in the current Antigravity session. The panel rechecks automatically.`;
       }
       return { opened: true, message };
     }, {
@@ -68,6 +78,7 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
   tool('set_session_title', 'Set title', 'Set a structured title for the active or specified conversation. Use force only for explicit manual requests. A locked title stays protected.',
     setTitleSchema, both, service.setSessionTitle);
   tool('app_get_dashboard', 'Session dashboard', 'Read policies, recent conversations and the last batch.', {}, appOnly, service.dashboard);
+  tool('app_get_connection_status', 'Check write connection', 'Check the Antigravity write connection without reading history.', {}, appOnly, connectionStatus);
   tool('app_refresh_models', 'Refresh local models', 'Probe the local Antigravity CLI model list.', {}, appOnly, service.refreshModels);
   tool('app_update_settings', 'Save settings', 'Update title policies and background model configuration.',
     { settings: settingsPatch, apiKey: z.string().max(16384).optional() }, appOnly, ({ settings, apiKey }) => store.updateSettings(settings, apiKey));

@@ -181,7 +181,8 @@ test('history selection, authorization message and save-and-enable actions work'
   await handlers['authorize:click']();
   assert.equal(sent.role, 'user');
   assert.match(sent.content[0].text, /run_command.*--cache-ls/);
-  assert.match(message, /重新检测/);
+  assert.match(sent.content[0].text, /执行一次.*如果命令失败请说明原因/);
+  assert.match(message, /完成后将自动刷新/);
   await handlers['save-and-enable:click']();
   assert.equal(saved.settings.mode, 'background');
   assert.equal(saved.settings.backgroundProvider.kind, 'dsh-cli');
@@ -236,7 +237,10 @@ test('busy history controls disable every inline editor and checkbox without cle
   const locked = { dataset: { unavailable: 'true' }, checked: false, disabled: true };
   const selectAll = {};
   const previewButton = {};
-  const connections = { authorize: { disabled: false }, recheck: { disabled: false } };
+  const connectionButton = () => ({ setAttribute(name, value) { this[name] = value; } });
+  const connections = { authorize: connectionButton(), recheck: connectionButton() };
+  const unlock = { dataset: { requiresConnection: 'true' } };
+  const restore = { dataset: { requiresConnection: 'true', unavailable: 'true' } };
   const context = {
     busy: true, selectAll, switches: {}, enabled: {}, providerFields: {}, options: {}, applyButton: {}, undoButton: {},
     data: { settings: {}, ls: { connected: true }, lastBatch: { id: 'b', count: 1 } },
@@ -244,20 +248,26 @@ test('busy history controls disable every inline editor and checkbox without cle
     get: id => id === 'preview' ? previewButton : connections[id] ?? {}, historyEnabled: () => true, selectedItems: () => ['selected'],
     filter: { value: 'unformatted' },
     providerInput: () => ({ value: '' }),
-    rows: { querySelectorAll: selector => ({ button: [], 'input[type="checkbox"]': [check, locked] }[selector] ?? [text, check, locked]) },
+    rows: { querySelectorAll: selector => ({ button: [unlock, restore], 'input[type="checkbox"]': [check, locked] }[selector] ?? [text, check, locked]) },
   };
   runInNewContext(code, context);
   context.updateControls();
   assert.ok([selectAll, text, check, locked].every(input => input.disabled));
   assert.equal(previewButton.disabled, true);
-  assert.ok(Object.values(connections).every(button => button.disabled));
+  assert.ok(Object.values(connections).every(button => button['aria-disabled'] === 'true'));
   assert.equal(context.rollbackArmed, false);
   assert.equal(context.armedBatchId, undefined);
   assert.equal(check.checked, true);
   context.busy = false;
   context.updateControls();
   assert.ok([selectAll, text, check].every(input => !input.disabled));
-  assert.ok(Object.values(connections).every(button => !button.disabled));
+  assert.ok(Object.values(connections).every(button => button['aria-disabled'] === 'false'));
+  assert.equal(unlock.disabled, false);
+  assert.equal(restore.disabled, true);
+  context.data.ls.connected = false;
+  context.updateControls();
+  assert.equal(unlock.disabled, true);
+  context.data.ls.connected = true;
   assert.equal(locked.disabled, true);
   const conversations = [
     { id: 'untidy', formatted: false, locked: false },
@@ -275,6 +285,145 @@ test('busy history controls disable every inline editor and checkbox without cle
     assert.deepEqual(conversations.filter(context.matchesFilter).map(row => row.id), expected);
     assert.equal(previewButton.disabled, filter === 'locked');
   }
+});
+
+test('visible, idle panel rechecks without rebuilding drafts and stops polling after recovery', async () => {
+  const source = await readFile(new URL('../ui/src/main.ts', import.meta.url), 'utf8');
+  const recovery = source.slice(source.indexOf('const connectionReasons'), source.indexOf('function renderDashboard('));
+  const listeners = source.slice(source.indexOf("window.addEventListener('focus'"), source.lastIndexOf('void start()'));
+  const { code } = await transform(recovery + listeners, { loader: 'ts' });
+  const events = {};
+  const callbacks = new Map();
+  const notices = [];
+  const input = { value: '未提交的标题', selectionStart: 2 };
+  const data = { ls: { connected: false, code: 'LS_ENV_MISSING', indexStatus: 'ok' }, conversations: [{}] };
+  const preview = [{}];
+  const drafts = new Map([['session-a', { title: input.value, selected: true }]]);
+  const detail = { contains: () => false };
+  const nodes = { connection: { dataset: {} }, 'connection-detail': detail, authorize: {},
+    'connection-reason': {}, 'connection-repair': {}, 'index-diagnosis': {} };
+  let checks = 0;
+  let updates = 0;
+  let nextStatus = () => ({ connected: false, code: 'LS_AUTH_FAILED' });
+  const listen = (event, callback) => { events[event] = callback; };
+  const context = {
+    data, preview, drafts, checkingConnection: false, connectionTimer: undefined, busy: false,
+    document: { hidden: false, activeElement: input, addEventListener: listen },
+    window: { addEventListener: listen, clearInterval: id => callbacks.delete(id), setInterval(callback, interval) {
+      assert.equal(interval, 3000);
+      callbacks.set(1, callback);
+      return 1;
+    } },
+    app: { getHostCapabilities: () => ({ message: {} }) }, get: id => nodes[id],
+    notice: value => notices.push(value), updateControls: () => { updates += 1; },
+    restoreFocus: () => assert.fail('Focus should remain in the draft input'),
+    call: name => { assert.equal(name, 'app_get_connection_status'); checks += 1; return nextStatus(); },
+  };
+  runInNewContext(code, context);
+  context.renderConnection();
+  assert.equal(detail.hidden, false);
+  assert.match(nodes['connection-reason'].textContent, /尚未取得/);
+  const tick = callbacks.get(1);
+  context.document.hidden = true;
+  await events.visibilitychange();
+  context.document.hidden = false;
+  context.busy = true;
+  await tick();
+  assert.equal(checks, 0);
+
+  context.busy = false;
+  await tick();
+  assert.equal(data.ls.code, 'LS_AUTH_FAILED');
+  assert.equal(data.ls.indexStatus, 'ok');
+  assert.match(nodes['connection-reason'].textContent, /拒绝/);
+  assert.equal(updates, 0);
+  let finish;
+  nextStatus = () => new Promise(resolve => { finish = resolve; });
+  const recheck = events.focus();
+  await events.visibilitychange();
+  assert.equal(checks, 2);
+  finish({ connected: true });
+  await recheck;
+  assert.equal(data.ls.connected, true);
+  assert.equal(detail.hidden, true);
+  assert.equal(updates, 1);
+  assert.equal(callbacks.size, 0);
+  assert.deepEqual(notices, ['写入通道已自动恢复']);
+  assert.equal(context.document.activeElement, input);
+  assert.equal(input.selectionStart, 2);
+  assert.equal(context.preview, preview);
+  assert.equal(drafts.get('session-a').title, '未提交的标题');
+  await events.focus();
+  assert.equal(checks, 2);
+
+  const authorize = nodes.authorize;
+  context.document.activeElement = authorize;
+  detail.contains = element => element === authorize;
+  context.restoreFocus = active => {
+    assert.equal(active, authorize);
+    context.document.activeElement = input;
+  };
+  context.preview = undefined;
+  context.data = { ls: { connected: false, code: 'LS_BRIDGE_EXPIRED', indexStatus: 'missing' }, conversations: [] };
+  const online = { ls: { connected: true }, conversations: [{ conversationId: 'live' }] };
+  const requested = [];
+  context.call = async name => {
+    requested.push(name);
+    return name === 'app_get_dashboard' ? online : online.ls;
+  };
+  context.reconcilePreview = rows => assert.equal(rows, online.conversations);
+  context.renderDashboard = () => context.renderConnection();
+  context.renderConnection();
+  await events.focus();
+  assert.deepEqual(requested, ['app_get_connection_status', 'app_get_dashboard']);
+  assert.equal(context.data, online);
+  assert.equal(context.document.activeElement, input);
+  assert.equal(callbacks.size, 0);
+});
+
+test('panel names disconnection causes and renders index failures in the empty history state', async () => {
+  const source = await readFile(new URL('../ui/src/main.ts', import.meta.url), 'utf8');
+  const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const { code } = await transform([
+    part('const connectionReasons', 'function renderDashboard('),
+    part('function matchesFilter(', 'function showResults('),
+  ].join('\n'), { loader: 'ts' });
+  const nodes = { connection: { dataset: {} }, authorize: {}, 'connection-detail': {},
+    'connection-reason': {}, 'connection-repair': {}, 'index-diagnosis': {} };
+  const cell = {};
+  const data = { ls: { connected: false }, conversations: [] };
+  const context = {
+    data, document: {}, connectionTimer: undefined, preview: undefined, filter: { value: 'all' },
+    window: { setInterval: () => 1 }, app: { getHostCapabilities: () => ({}) },
+    get: id => nodes[id], rows: { replaceChildren() {}, insertRow: () => ({ insertCell: () => cell }) },
+    updateControls() {},
+  };
+  runInNewContext(code, context);
+  for (const [code, reason] of [
+    ['LS_ENV_MISSING', /尚未取得/], ['LS_BRIDGE_EXPIRED', /过期/],
+    ['LS_AUTH_FAILED', /拒绝/], ['LS_UNREACHABLE', /无法连接/],
+  ]) {
+    data.ls.code = code;
+    context.renderConnection();
+    assert.match(nodes['connection-reason'].textContent, reason);
+    assert.match(nodes['connection-repair'].textContent, /bin\/agy-title-cli\.mjs --cache-ls/);
+  }
+  for (const [status, reason] of [
+    ['missing', /找不到/], ['permission_denied', /没有权限/],
+    ['incompatible', /格式不兼容/], ['unreadable', /无法读取/],
+  ]) {
+    data.ls.indexStatus = status;
+    context.renderConnection();
+    context.renderRows();
+    assert.equal(nodes['index-diagnosis'].hidden, false);
+    assert.match(cell.textContent, reason);
+    assert.equal(cell.textContent, nodes['index-diagnosis'].textContent);
+  }
+  data.ls.indexStatus = 'ok';
+  context.renderConnection();
+  context.renderRows();
+  assert.equal(nodes['index-diagnosis'].hidden, true);
+  assert.match(cell.textContent, /没有会话/);
 });
 
 test('refresh and recheck reconcile history previews and recheck preserves provider edits', async () => {

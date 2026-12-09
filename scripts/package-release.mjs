@@ -1,0 +1,72 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const load = file => JSON.parse(readFileSync(join(root, file), 'utf8'));
+const { name, version } = load('plugin.json');
+if (name !== 'agy-session-title' || !/^\d+\.\d+\.\d+$/.test(version) || version !== load('package.json').version) {
+  throw new Error('Check the matching plugin and package release versions.');
+}
+
+for (const bundle of ['app.html', 'cli.mjs', 'hook.mjs', 'server.mjs', 'worker.mjs']) {
+  if (!existsSync(join(root, 'dist', bundle))) throw new Error(`Missing dist/${bundle}. Run npm run build first.`);
+}
+const files = [
+  'dist', 'plugin.json', 'hooks.json', 'mcp_config.json', 'bin', 'assets/logo.svg',
+  'assets/hero-promo-zh.png', 'assets/hero-promo.png', 'rules', 'skills',
+  'scripts/install.sh', 'scripts/uninstall.sh', 'LICENSE', 'README.md',
+  ...['README.en.md', 'CHANGELOG.md'].filter(path => existsSync(join(root, path))),
+];
+const release = join(root, 'release');
+mkdirSync(release, { recursive: true });
+const stage = mkdtempSync(join(release, '.package-'));
+try {
+  const content = join(stage, 'content');
+  for (const file of files) {
+    const target = join(content, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(root, file), target, {
+      recursive: true,
+      filter: source => {
+        if (basename(source).startsWith('.')) return false;
+        const info = lstatSync(source);
+        if (!info.isFile() && !info.isDirectory()) throw new Error(`Unsupported release entry: ${source}`);
+        return true;
+      },
+    });
+  }
+  for (const file of ['bin/find-node.sh', 'bin/session-title-mcp.sh', 'bin/session-title-pre.sh',
+    'bin/session-title-stop.sh', 'bin/agy-title-cli.mjs', 'scripts/install.sh', 'scripts/uninstall.sh']) {
+    chmodSync(join(content, file), 0o755);
+  }
+
+  const entries = readdirSync(content).sort();
+  const prefix = `${name}-v${version}`;
+  const tarVersion = execFileSync('tar', ['--version'], { encoding: 'utf8' });
+  const tarOwnerArgs = tarVersion.includes('bsdtar') ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'wheel']
+    : tarVersion.includes('GNU tar') ? ['--owner=0', '--group=0', '--numeric-owner'] : undefined;
+  if (!tarOwnerArgs) throw new Error('Packaging requires BSD tar or GNU tar to normalize archive ownership.');
+  const archives = [
+    ['zip', ['-q', '-X', '-r'], `${prefix}.zip`],
+    ['tar', [...tarOwnerArgs, '-czf'], `${prefix}.tar.gz`],
+  ];
+  const results = [];
+  for (const [command, args, filename] of archives) {
+    const output = join(stage, filename);
+    execFileSync(command, [...args, output, ...entries], {
+      cwd: content, env: { ...process.env, COPYFILE_DISABLE: '1' }, stdio: 'inherit',
+    });
+    const digest = createHash('sha256').update(readFileSync(output)).digest('hex');
+    writeFileSync(output + '.sha256', `${digest}  ${filename}\n`);
+    results.push(filename, filename + '.sha256');
+  }
+  for (const filename of results) {
+    renameSync(join(stage, filename), join(release, filename));
+    console.log(`release/${filename}`);
+  }
+} finally {
+  rmSync(stage, { recursive: true, force: true });
+}

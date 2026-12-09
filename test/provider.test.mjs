@@ -67,8 +67,9 @@ test('DSH patch uses defaults or selected provider and is removed on success and
   const dir = await dirFor(t);
   await mkdir(join(dir, 'dsh-home/profiles/headless'), { recursive: true });
   await writeFile(join(dir, 'dsh-home/profiles/headless/cordis.patch.yml'), '- id: agent-default-model\n  config:\n    provider: configured\n    model: default-model\n');
-  await writeFile(join(dir, 'dsh'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\nif [ "$3" = "--patch" ]; then cp "$4" "$PATCH_COPY"; fi\nif [ "$FAIL_CLI" = "1" ]; then exit 1; fi\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
-  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, DSH_HOME: join(dir, 'dsh-home'), ARGS_FILE: join(dir, 'args'), PATCH_COPY: join(dir, 'patch-copy'), FAIL_CLI: '0' });
+  await writeFile(join(dir, 'dsh'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\nif [ "$3" = "--patch" ]; then cp "$4" "$PATCH_COPY"; fi\nif [ "$FAIL_CLI" = "1" ]; then exit 1; fi\ncat > "$PROMPT_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
+  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, DSH_HOME: join(dir, 'dsh-home'), ARGS_FILE: join(dir, 'args'),
+    PATCH_COPY: join(dir, 'patch-copy'), PROMPT_FILE: join(dir, 'prompt'), FAIL_CLI: '0' });
   for (const [provider, expected] of [
     [{ kind: 'dsh-cli', effort: 'off' }, { provider: 'configured', model: 'default-model', reasoningEffort: 'off' }],
     [{ kind: 'dsh-cli', model: 'other/model/name', effort: 'max' }, { provider: 'other', model: 'model/name', reasoningEffort: 'max' }],
@@ -77,7 +78,8 @@ test('DSH patch uses defaults or selected provider and is removed on success and
     assert.equal((await runTest(dir, provider)).ok, true);
     const args = (await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n');
     assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
-    assert.deepEqual(args.slice(4, 6), ['--permission-mode', 'read-only']);
+    assert.deepEqual(args.slice(4), ['--permission-mode', 'read-only', '-']);
+    assert.match(await readFile(process.env.PROMPT_FILE, 'utf8'), /User input:[\s\S]*登录缓存超时/);
     assert.deepEqual(JSON.parse(await readFile(process.env.PATCH_COPY, 'utf8')), [{ id: 'agent-default-model', config: expected }]);
     await assert.rejects(readFile(args[3]), { code: 'ENOENT' });
   }
@@ -87,7 +89,7 @@ test('DSH patch uses defaults or selected provider and is removed on success and
   await assert.rejects(readFile(args[3]), { code: 'ENOENT' });
   process.env.FAIL_CLI = '0';
   assert.equal((await runTest(dir, { kind: 'dsh-cli' })).ok, true);
-  assert.deepEqual((await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n').slice(0, 4), ['--profile', 'headless', '--permission-mode', 'read-only']);
+  assert.deepEqual((await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n'), ['--profile', 'headless', '--permission-mode', 'read-only', '-']);
   await writeFile(join(dir, 'dsh-home/profiles/headless/cordis.patch.yml'), '- id: agent-default-model\n  config:\n    provider: configured\n    model: org/default-model\n');
   assert.equal((await runTest(dir, { kind: 'dsh-cli', effort: 'low' })).ok, true);
   assert.deepEqual(JSON.parse(await readFile(process.env.PATCH_COPY, 'utf8'))[0].config, { provider: 'configured', model: 'org/default-model', reasoningEffort: 'low' });
@@ -112,13 +114,16 @@ test('AGY families resolve effort with family ceilings and preserve custom and o
   assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'gemini-4-carbon-high']);
 });
 
-test('Codex passes model and reasoning effort as separate arguments', async t => {
+test('Codex passes model and effort as arguments and the prompt only on stdin', async t => {
   const dir = await dirFor(t);
-  await writeFile(join(dir, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
-  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args') });
+  await writeFile(join(dir, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\ncat > "$PROMPT_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
+  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), PROMPT_FILE: join(dir, 'prompt') });
   assert.equal((await runTest(dir, { kind: 'codex-cli', model: 'gpt-6-luna', effort: 'high' })).ok, true);
   const args = (await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n');
   assert.deepEqual(args.slice(args.indexOf('-m'), args.indexOf('-m') + 4), ['-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="high"']);
+  assert.equal(args.at(-1), '-');
+  assert.doesNotMatch(args.join('\n'), /System instructions|登录缓存超时/);
+  assert.match(await readFile(process.env.PROMPT_FILE, 'utf8'), /System instructions:[\s\S]*User input:[\s\S]*登录缓存超时/);
   assert.equal((await runTest(dir, { kind: 'codex-cli', model: '', effort: '' })).ok, true);
   const defaults = (await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n');
   assert.equal(defaults.includes('-m'), false); assert.equal(defaults.includes('-c'), false);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PluginError, assertConversationId, automaticPolicy, errorDetails, observeTitle, parseSettingsPatch, recordFor } from './store.mjs';
-import { extractHumanMessageText, isControlOnlyMessage, normalizeMessageWhitespace, readUserMessages } from './agy-adapter.mjs';
+import { extractHumanMessageText, isBridgeIssue, isControlOnlyMessage, normalizeMessageWhitespace, readUserMessages } from './agy-adapter.mjs';
 import {
   assembleSessionTitle, isFormattedPluginTitle, parseTypeAndTheme, truncateUtf8,
 } from './title-engine.mjs';
@@ -145,7 +145,9 @@ export function createTitleService({ store, adapter, env = process.env }) {
       ls = { connected: false, ...errorDetails(error) };
       if (id) {
         record = recordFor(store.getState(), id);
-        conversation = (await adapter.localConversations(100)).find(row => row.conversationId === id);
+        const { conversations, ...diagnostics } = await adapter.localConversations(100, { withDiagnostics: true });
+        Object.assign(ls, diagnostics);
+        conversation = conversations.find(row => row.conversationId === id);
       }
     }
     return {
@@ -286,8 +288,9 @@ export function createTitleService({ store, adapter, env = process.env }) {
       rows = await adapter.listConversations(50);
       ls = { connected: true };
     } catch (error) {
-      rows = await adapter.localConversations(50);
-      ls = { connected: false, ...errorDetails(error) };
+      const { conversations, ...diagnostics } = await adapter.localConversations(50, { withDiagnostics: true });
+      rows = conversations;
+      ls = { connected: false, ...errorDetails(error), ...diagnostics };
     }
     rows = rows.filter(row => !row.parentConversationId);
     const state = store.getState();
@@ -340,11 +343,12 @@ export function createTitleService({ store, adapter, env = process.env }) {
           row = await adapter.getConversation(id);
         } catch (error) {
           if (error.code === 'LS_HTTP_ERROR' && error.status === 404) continue;
-          if (!['LS_ENV_MISSING', 'LS_AUTH_FAILED', 'LS_UNREACHABLE'].includes(error.code)) throw error;
+          if (!isBridgeIssue(error.code)) throw error;
           connected = false;
-          ls = { connected, ...errorDetails(error) };
-          localRows ??= await adapter.localConversations(50);
-          row = localRows.find(item => item.conversationId === id);
+          localRows ??= await adapter.localConversations(50, { withDiagnostics: true });
+          const { conversations, ...diagnostics } = localRows;
+          ls = { connected, ...errorDetails(error), ...diagnostics };
+          row = conversations.find(item => item.conversationId === id);
         }
         if (row && !row.parentConversationId) {
           const described = await describeConversation(row, state, settings, connected);

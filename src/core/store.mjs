@@ -152,10 +152,11 @@ export function endpointScope(baseUrl) {
   return { origin, path, endpoint: origin + path };
 }
 
-export function createStore(dir, env = process.env) {
+export function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCooldownMs = 5 * 60_000 } = {}) {
   const path = name => join(dir, name);
   const secretPath = path('secrets.json');
   const bridgePath = path('ls_bridge.json');
+  const bridgeHintPath = path('bridge-hint.json');
 
   async function withLock(task, lockName = 'write.lock') {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -276,12 +277,39 @@ export function createStore(dir, env = process.env) {
     withBatchLock: task => withLock(task, 'batch.lock'),
     getWorkerStatus, saveWorkerStatus, saveState,
     readBridge: () => readJson(bridgePath, undefined, true),
-    saveBridge: value => withLock(() => writeJson(bridgePath, value), 'bridge.lock'),
-    removeBridge: value => withLock(() => {
+    readBridgeIssue: () => {
+      try { return readJson(bridgeHintPath, {}, true).lastFailure; } catch { return undefined; }
+    },
+    saveBridge: value => withLock(() => {
+      writeJson(bridgePath, value);
+      try {
+        const { lastFailure, ...hint } = readJson(bridgeHintPath, {}, true);
+        if (lastFailure) writeJson(bridgeHintPath, hint);
+      } catch { /* Hint bookkeeping must not interrupt a verified renewal. */ }
+    }, 'bridge.lock'),
+    removeBridge: (value, code) => withLock(() => {
       const current = readJson(bridgePath, undefined, true);
       if (current && current.address === value.address && current.token === value.token && current.checkedAt === value.checkedAt) {
         unlinkSync(bridgePath);
+        if (code) writeJson(bridgeHintPath, { ...readJson(bridgeHintPath, {}, true), lastFailure: code });
       }
+    }, 'bridge.lock'),
+    claimBridgeHint: conversationId => withLock(() => {
+      // Another hook or a terminal command may have repaired the bridge during probing.
+      if (readJson(bridgePath, undefined, true)) return false;
+      const hint = readJson(bridgeHintPath, {}, true);
+      const now = clock();
+      const inCooldown = (at, duration) => Number.isFinite(at) && at <= now && now - at < duration;
+      const previous = hint.conversationHints ?? Object.fromEntries(
+        (Array.isArray(hint.conversationIds) ? hint.conversationIds : []).map(id => [id, hint.hintedAt]),
+      );
+      const conversationHints = Object.fromEntries(
+        Object.entries(previous).filter(([, at]) => inCooldown(at, bridgeHintCooldownMs)),
+      );
+      if (Object.hasOwn(conversationHints, conversationId) || inCooldown(hint.hintedAt, 45_000)) return false;
+      writeJson(bridgeHintPath, { ...(hint.lastFailure && { lastFailure: hint.lastFailure }),
+        conversationHints: { ...conversationHints, [conversationId]: now }, hintedAt: now });
+      return true;
     }, 'bridge.lock'),
   };
 }

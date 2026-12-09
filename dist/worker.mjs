@@ -6,8 +6,8 @@ var __export = (target, all) => {
 };
 
 // src/core/agy-adapter.mjs
-import { createReadStream, readFileSync as readFileSync2, statSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { constants, createReadStream, readFileSync as readFileSync2, statSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { createInterface } from "node:readline";
 import { homedir as homedir2 } from "node:os";
@@ -19877,10 +19877,11 @@ function endpointScope(baseUrl) {
   const path = pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|responses|messages)$/, "").replace(/\/+$/, "");
   return { origin, path, endpoint: origin + path };
 }
-function createStore(dir, env = process.env) {
+function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCooldownMs = 5 * 6e4 } = {}) {
   const path = (name) => join(dir, name);
   const secretPath = path("secrets.json");
   const bridgePath = path("ls_bridge.json");
+  const bridgeHintPath = path("bridge-hint.json");
   async function withLock(task, lockName = "write.lock") {
     mkdirSync(dir, { recursive: true, mode: 448 });
     const lock = path(lockName);
@@ -20002,12 +20003,46 @@ function createStore(dir, env = process.env) {
     saveWorkerStatus,
     saveState,
     readBridge: () => readJson(bridgePath, void 0, true),
-    saveBridge: (value) => withLock(() => writeJson(bridgePath, value), "bridge.lock"),
-    removeBridge: (value) => withLock(() => {
+    readBridgeIssue: () => {
+      try {
+        return readJson(bridgeHintPath, {}, true).lastFailure;
+      } catch {
+        return void 0;
+      }
+    },
+    saveBridge: (value) => withLock(() => {
+      writeJson(bridgePath, value);
+      try {
+        const { lastFailure, ...hint } = readJson(bridgeHintPath, {}, true);
+        if (lastFailure) writeJson(bridgeHintPath, hint);
+      } catch {
+      }
+    }, "bridge.lock"),
+    removeBridge: (value, code) => withLock(() => {
       const current = readJson(bridgePath, void 0, true);
       if (current && current.address === value.address && current.token === value.token && current.checkedAt === value.checkedAt) {
         unlinkSync(bridgePath);
+        if (code) writeJson(bridgeHintPath, { ...readJson(bridgeHintPath, {}, true), lastFailure: code });
       }
+    }, "bridge.lock"),
+    claimBridgeHint: (conversationId) => withLock(() => {
+      if (readJson(bridgePath, void 0, true)) return false;
+      const hint = readJson(bridgeHintPath, {}, true);
+      const now2 = clock();
+      const inCooldown = (at, duration3) => Number.isFinite(at) && at <= now2 && now2 - at < duration3;
+      const previous = hint.conversationHints ?? Object.fromEntries(
+        (Array.isArray(hint.conversationIds) ? hint.conversationIds : []).map((id) => [id, hint.hintedAt])
+      );
+      const conversationHints = Object.fromEntries(
+        Object.entries(previous).filter(([, at]) => inCooldown(at, bridgeHintCooldownMs))
+      );
+      if (Object.hasOwn(conversationHints, conversationId) || inCooldown(hint.hintedAt, 45e3)) return false;
+      writeJson(bridgeHintPath, {
+        ...hint.lastFailure && { lastFailure: hint.lastFailure },
+        conversationHints: { ...conversationHints, [conversationId]: now2 },
+        hintedAt: now2
+      });
+      return true;
     }, "bridge.lock")
   };
 }
@@ -20045,16 +20080,20 @@ var routes = [
   "jetski.product.v1.ConversationService",
   "ConversationService"
 ];
-var bridgeAgeMs = 12 * 60 * 6e4;
-var missing = () => new PluginError(
-  "LS_ENV_MISSING",
-  "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or use agy-title-cli.mjs from run_command with the plugin data directory. Use --cache-ls there to enable a short-lived bridge."
-);
+var bridgeAgeMs = 7 * 24 * 60 * 6e4;
+var bridgeIssues = {
+  LS_ENV_MISSING: "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.",
+  LS_BRIDGE_EXPIRED: "The cached language-server bridge has expired. Refresh it from the active Antigravity session.",
+  LS_AUTH_FAILED: "The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.",
+  LS_UNREACHABLE: "The Antigravity language server could not be reached. Recheck the endpoint and session."
+};
+var isBridgeIssue = (code) => Object.hasOwn(bridgeIssues, code);
+var bridgeIssue = (code) => new PluginError(code, bridgeIssues[code]);
 function normalizeAddress(address) {
   try {
     const value = String(address).trim();
     const url2 = new URL(value.includes("://") ? value : `http://${value}`);
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url2.hostname);
+    const local = isLoopbackHost(url2.hostname);
     if (!(url2.protocol === "https:" || local && url2.protocol === "http:") || url2.username || url2.password || url2.pathname !== "/" || url2.search || url2.hash) throw new Error();
     return url2;
   } catch {
@@ -20145,13 +20184,31 @@ function annotationMeta(path) {
     return { title: "", archived: false };
   }
 }
+var indexFailure = {
+  missing: "The local conversation_summaries.db index is missing.",
+  permission_denied: "The plugin cannot read the local conversation index with its current permissions.",
+  incompatible: "The local conversation index is not a compatible SQLite conversation database.",
+  unreadable: "The local conversation index could not be read. Check that Antigravity can open it and that SQLite is available."
+};
+var failedIndex = (indexStatus) => ({ rows: [], indexStatus, indexError: indexFailure[indexStatus] });
 async function sqliteRows(dbPath, limit) {
   try {
-    if (!statSync(dbPath).isFile()) return [];
+    if (!(await stat(dbPath)).isFile()) return failedIndex("unreadable");
+    await access(dbPath, constants.R_OK);
+  } catch (error62) {
+    if (["ENOENT", "ENOTDIR"].includes(error62.code)) return failedIndex("missing");
+    if (["EACCES", "EPERM"].includes(error62.code)) return failedIndex("permission_denied");
+    return failedIndex("unreadable");
+  }
+  try {
     const baseWhere = "(parent_conversation_id IS NULL OR parent_conversation_id = '')";
     const tableInfo = "PRAGMA table_info(conversation_summaries)";
     const selectRows = (columns, rowLimit) => {
-      const where = columns.some((column) => column.name === "source") ? `${baseWhere} AND (source IS NULL OR source != 'CORTEX_TRAJECTORY_SOURCE_CLI')` : baseWhere;
+      const names = new Set(columns.map((column) => column.name));
+      if (!["conversation_id", "title", "last_modified_time", "parent_conversation_id"].every((name) => names.has(name))) {
+        throw new PluginError("INDEX_SCHEMA_INCOMPATIBLE");
+      }
+      const where = names.has("source") ? `${baseWhere} AND (source IS NULL OR source != 'CORTEX_TRAJECTORY_SOURCE_CLI')` : baseWhere;
       return `SELECT conversation_id, title, last_modified_time, parent_conversation_id FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT ${rowLimit}`;
     };
     let sqlite;
@@ -20163,7 +20220,7 @@ async function sqliteRows(dbPath, limit) {
     if (sqlite) {
       const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
       try {
-        return db.prepare(selectRows(db.prepare(tableInfo).all(), "?")).all(limit);
+        return { rows: db.prepare(selectRows(db.prepare(tableInfo).all(), "?")).all(limit), indexStatus: "ok" };
       } finally {
         db.close();
       }
@@ -20176,9 +20233,16 @@ async function sqliteRows(dbPath, limit) {
       );
       return JSON.parse(stdout || "[]");
     };
-    return await readSqlite(selectRows(await readSqlite(tableInfo), limit));
-  } catch {
-    return [];
+    return { rows: await readSqlite(selectRows(await readSqlite(tableInfo), limit)), indexStatus: "ok" };
+  } catch (error62) {
+    const sqliteCode = error62.errcode & 255;
+    if (["EACCES", "EPERM"].includes(error62.code) || [3, 23].includes(sqliteCode) || /permission denied/i.test(error62.stderr ?? "")) {
+      return failedIndex("permission_denied");
+    }
+    if (error62.code === "INDEX_SCHEMA_INCOMPATIBLE" || [11, 26].includes(sqliteCode) || /not a database|database disk image is malformed|no such (?:table|column)/i.test(error62.stderr ?? "")) {
+      return failedIndex("incompatible");
+    }
+    return failedIndex("unreadable");
   }
 }
 function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRoot = localDataRoot(env) } = {}) {
@@ -20189,31 +20253,33 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     const token = env.ANTIGRAVITY_CSRF_TOKEN;
     if (address && token) return { url: normalizeAddress(address), token };
     const cached2 = useCache ? store?.readBridge() : void 0;
-    if (typeof cached2?.token === "string" && cached2.token && typeof cached2.address === "string" && cached2.checkedAt <= Date.now() && Date.now() - cached2.checkedAt < bridgeAgeMs) {
+    if (typeof cached2?.token === "string" && cached2.token && typeof cached2.address === "string" && Number.isFinite(cached2.checkedAt) && cached2.checkedAt <= Date.now() && Date.now() - cached2.checkedAt < bridgeAgeMs) {
       return { url: normalizeAddress(cached2.address), token: cached2.token, cached: cached2 };
     }
     if (cached2) {
       try {
-        await store.removeBridge(cached2);
+        await store.removeBridge(cached2, "LS_BRIDGE_EXPIRED");
       } catch {
       }
+      throw bridgeIssue("LS_BRIDGE_EXPIRED");
     }
-    throw missing();
+    const lastFailure = useCache && store?.readBridgeIssue();
+    throw bridgeIssue(isBridgeIssue(lastFailure) ? lastFailure : "LS_ENV_MISSING");
   }
-  async function request(method, input2, auth, route) {
+  async function request(method, input2, auth, route, signal) {
     try {
-      return await requestRaw(method, input2, auth, route);
+      return await requestRaw(method, input2, auth, route, signal);
     } catch (error62) {
-      if (auth.cached && ["LS_AUTH_FAILED", "LS_UNREACHABLE"].includes(error62.code)) {
+      if (auth.cached && (error62.code === "LS_AUTH_FAILED" || error62.connectionRefused)) {
         try {
-          await store.removeBridge(auth.cached);
+          await store.removeBridge(auth.cached, error62.code);
         } catch {
         }
       }
       throw error62;
     }
   }
-  async function requestRaw(method, input2, auth, route) {
+  async function requestRaw(method, input2, auth, route, signal = AbortSignal.timeout(4500)) {
     let response;
     try {
       response = await fetchImpl(new URL(`/${route}/${method}`, auth.url), {
@@ -20225,13 +20291,17 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
         },
         body: JSON.stringify(input2),
         redirect: "error",
-        signal: AbortSignal.timeout(4500)
+        signal
       });
-    } catch {
-      throw new PluginError("LS_UNREACHABLE", "The Antigravity language server could not be reached. Recheck the endpoint and session.");
+    } catch (failure2) {
+      const error62 = bridgeIssue("LS_UNREACHABLE");
+      const cause = failure2?.cause ?? failure2;
+      const attempts = Array.isArray(cause?.errors) && cause.errors.length ? cause.errors : [cause];
+      error62.connectionRefused = !signal.aborted && attempts.every((attempt) => attempt?.code === "ECONNREFUSED");
+      throw error62;
     }
     if ([401, 403].includes(response.status)) {
-      throw new PluginError("LS_AUTH_FAILED", "The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.");
+      throw bridgeIssue("LS_AUTH_FAILED");
     }
     if (!response.ok) {
       const error62 = new PluginError("LS_HTTP_ERROR", `${method} returned HTTP ${response.status}.`);
@@ -20250,7 +20320,7 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
       throw new PluginError("LS_RESPONSE_INVALID", `${method} did not return JSON.`);
     }
   }
-  async function listPage(auth, pageSize = 50, pageToken) {
+  async function listPage(auth, pageSize = 50, pageToken, signal) {
     if (routeOrigin !== auth.url.origin) {
       healthyRoute = void 0;
       routeOrigin = auth.url.origin;
@@ -20259,7 +20329,7 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     let lastError;
     for (const route of candidates) {
       try {
-        const response = await request("ListConversations", { pageSize, ...pageToken && { pageToken } }, auth, route);
+        const response = await request("ListConversations", { pageSize, ...pageToken && { pageToken } }, auth, route, signal);
         const rows = response?.conversations;
         if (!Array.isArray(rows) && !(response && typeof response === "object" && !Array.isArray(response) && Object.keys(response).every((key) => key === "nextPageToken"))) {
           throw new PluginError("LS_RESPONSE_INVALID", "ListConversations did not return a conversation list.");
@@ -20312,10 +20382,10 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
   function transcriptFor(id) {
     return join2(localRoot, "brain", assertConversationId(id), ".system_generated", "logs", "transcript.jsonl");
   }
-  async function localConversations(limit = 50, { includeArchived = false } = {}) {
+  async function localConversations(limit = 50, { includeArchived = false, withDiagnostics = false } = {}) {
     const fetchLimit = includeArchived ? limit : Math.min(500, Math.max(limit * 4, 100));
-    const rows = await sqliteRows(join2(localRoot, "conversation_summaries.db"), fetchLimit);
-    return rows.flatMap((row) => {
+    const { rows, ...diagnostics } = await sqliteRows(join2(localRoot, "conversation_summaries.db"), fetchLimit);
+    const conversations = rows.flatMap((row) => {
       let id;
       try {
         id = assertConversationId(row.conversation_id);
@@ -20333,6 +20403,7 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
         parentConversationId: row.parent_conversation_id
       }];
     }).slice(0, limit);
+    return withDiagnostics ? { conversations, ...diagnostics } : conversations;
   }
   return {
     listConversations,
@@ -20340,6 +20411,10 @@ function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, localRo
     updateConversation,
     localConversations,
     transcriptFor,
+    async probeBridge() {
+      const auth = await credentials();
+      if (isLoopbackHost(auth.url.hostname)) await listPage(auth, 1, void 0, AbortSignal.timeout(750));
+    },
     async cacheBridge() {
       const auth = await credentials(false);
       await listPage(auth, 1);
@@ -20540,7 +20615,7 @@ import { execFile as execFile2 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 import { tmpdir, homedir as homedir3 } from "node:os";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { accessSync, closeSync as closeSync2, constants, fstatSync, openSync as openSync2, readFileSync as readFileSync3, readSync, statSync as statSync2 } from "node:fs";
+import { accessSync, closeSync as closeSync2, constants as constants2, fstatSync, openSync as openSync2, readFileSync as readFileSync3, readSync, statSync as statSync2 } from "node:fs";
 import { delimiter, join as join3 } from "node:path";
 var run2 = promisify2(execFile2);
 var model = (id, label = id) => ({ id, label });
@@ -20589,7 +20664,7 @@ function readCodexModel(env) {
   try {
     const path = join3(env.HOME || homedir3(), ".codex", "config.toml");
     const maxBytes = 256 * 1024;
-    fd = openSync2(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync2(path, constants2.O_RDONLY | constants2.O_NONBLOCK);
     const stat2 = fstatSync(fd);
     if (!stat2.isFile() || stat2.size > maxBytes) return;
     const buffer = Buffer.alloc(maxBytes + 1);
@@ -20711,7 +20786,7 @@ function executable(name, path) {
     if (!dir.startsWith("/")) continue;
     const candidate = join3(dir, name);
     try {
-      accessSync(candidate, constants.X_OK);
+      accessSync(candidate, constants2.X_OK);
       if (statSync2(candidate).isFile()) return candidate;
     } catch {
     }
@@ -20930,7 +21005,7 @@ ${prompt.user}`;
         "read-only",
         ...provider.model ? ["-m", provider.model] : [],
         ...provider.effort ? ["-c", `model_reasoning_effort="${provider.effort}"`] : [],
-        cliPrompt
+        "-"
       ];
     } else if (provider.kind === "dsh-cli") {
       command = "dsh";
@@ -20949,9 +21024,15 @@ ${prompt.user}`;
         } }]), { mode: 384 });
         args.push("--patch", patchPath);
       }
-      args.push("--permission-mode", "read-only", cliPrompt);
+      args.push("--permission-mode", "read-only", "-");
     } else throw new PluginError("PROVIDER_UNCONFIGURED", "Choose a model provider.");
-    const { stdout } = await run2(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    const childRun = run2(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    if (command === "codex" || command === "dsh") {
+      childRun.child.stdin.on("error", () => {
+      });
+      childRun.child.stdin.end(cliPrompt);
+    }
+    const { stdout } = await childRun;
     return stdout.trim();
   } finally {
     await rm(cwd, { recursive: true, force: true });
@@ -21130,7 +21211,9 @@ function createTitleService({ store, adapter, env = process.env }) {
       ls = { connected: false, ...errorDetails(error62) };
       if (id) {
         record2 = recordFor(store.getState(), id);
-        conversation = (await adapter.localConversations(100)).find((row) => row.conversationId === id);
+        const { conversations, ...diagnostics } = await adapter.localConversations(100, { withDiagnostics: true });
+        Object.assign(ls, diagnostics);
+        conversation = conversations.find((row) => row.conversationId === id);
       }
     }
     return {
@@ -21283,8 +21366,9 @@ function createTitleService({ store, adapter, env = process.env }) {
       rows = await adapter.listConversations(50);
       ls = { connected: true };
     } catch (error62) {
-      rows = await adapter.localConversations(50);
-      ls = { connected: false, ...errorDetails(error62) };
+      const { conversations: conversations2, ...diagnostics } = await adapter.localConversations(50, { withDiagnostics: true });
+      rows = conversations2;
+      ls = { connected: false, ...errorDetails(error62), ...diagnostics };
     }
     rows = rows.filter((row) => !row.parentConversationId);
     const state = store.getState();
@@ -21330,11 +21414,12 @@ function createTitleService({ store, adapter, env = process.env }) {
           row = await adapter.getConversation(id);
         } catch (error62) {
           if (error62.code === "LS_HTTP_ERROR" && error62.status === 404) continue;
-          if (!["LS_ENV_MISSING", "LS_AUTH_FAILED", "LS_UNREACHABLE"].includes(error62.code)) throw error62;
+          if (!isBridgeIssue(error62.code)) throw error62;
           connected = false;
-          ls = { connected, ...errorDetails(error62) };
-          localRows ??= await adapter.localConversations(50);
-          row = localRows.find((item) => item.conversationId === id);
+          localRows ??= await adapter.localConversations(50, { withDiagnostics: true });
+          const { conversations, ...diagnostics } = localRows;
+          ls = { connected, ...errorDetails(error62), ...diagnostics };
+          row = conversations.find((item) => item.conversationId === id);
         }
         if (row && !row.parentConversationId) {
           const described = await describeConversation(row, state, settings, connected);

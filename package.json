@@ -1,16 +1,22 @@
 {
   "name": "agy-session-title",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH-style structured session titling plugin for Antigravity with zero-config and background modes, user-edit lock, dynamic retitling toggles, and MCP App preview UI.",
   "type": "module",
   "private": true,
   "license": "MIT",
+  "author": "Daytimeflow",
+  "repository": { "type": "git", "url": "https://github.com/Daytimeflow/agy-session-title.git" },
+  "homepage": "https://github.com/Daytimeflow/agy-session-title#readme",
+  "bugs": { "url": "https://github.com/Daytimeflow/agy-session-title/issues" },
+  "keywords": ["antigravity", "plugin", "session-title", "conversation-history", "mcp", "mcp-app"],
   "engines": { "node": ">=22" },
   "scripts": {
     "build:ui": "node scripts/build-ui.mjs",
     "build:server": "node scripts/build-server.mjs",
     "build": "npm run build:ui && npm run build:server",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "package:release": "node scripts/package-release.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.4",

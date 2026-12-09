@@ -10,7 +10,7 @@ import test from 'node:test';
 import { isMain } from '../src/entry.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const minimalEnv = { PATH: '/usr/bin:/bin' };
+const minimalEnv = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
 const execute = promisify(execFile);
 
 async function fixture(t) {
@@ -75,11 +75,48 @@ test('CLI and its wrapper run through individual symlinks', async t => {
 
 test('MCP uses Node from PATH ahead of system and version-manager installs', async t => {
   const dir = await fixture(t);
-  await writeFile(join(dir, 'node'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  await writeFile(join(dir, 'node'), '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.1.0; else printf "%s\\n" "$@"; fi\n', { mode: 0o755 });
   const { stdout } = await execute('/bin/bash', [join(root, 'bin/session-title-mcp.sh'), '--passed-arg'], {
     env: { PATH: `${dir}:/usr/bin:/bin`, PLUGIN_ROOT: join(root, '.') },
   });
   assert.deepEqual(stdout.trim().split('\n'), [join(root, 'dist/server.mjs'), '--passed-arg']);
+});
+
+test('Node discovery skips older PATH versions and explains a missing compatible runtime', async t => {
+  const dir = await fixture(t);
+  const old = join(dir, 'old');
+  const later = join(dir, 'later');
+  const volta = join(dir, '.volta/bin');
+  const finder = join(dir, 'find-node.sh');
+  // Isolate fixed system locations so the result is independent of the test machine.
+  const source = await readFile(join(root, 'bin/find-node.sh'), 'utf8');
+  await writeFile(finder, source.replace('/opt/homebrew/bin /usr/local/bin', '"$HOME/system1" "$HOME/system2"'));
+  for (const [path, version] of [[old, 'v20.19.0'], [later, 'v22.0.0'], [volta, 'v24.2.1']]) {
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, 'node'), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  }
+  const find = PATH => execute('/bin/bash', ['-c', 'source "$1"; find_node && printf "%s\\n" "$node_binary"', 'test', finder],
+    { cwd: dir, env: { PATH, HOME: dir } });
+  assert.equal((await find(`${old}:${later}`)).stdout.trim(), join(later, 'node'));
+  const marker = join(dir, 'unexpected-node');
+  const fake = '#!/bin/sh\nprintf probed >> "$PWD/unexpected-node"\necho v99.0.0\n';
+  await writeFile(join(dir, 'node'), fake, { mode: 0o755 });
+  await mkdir(join(dir, 'relative'));
+  await writeFile(join(dir, 'relative/node'), fake, { mode: 0o755 });
+  assert.equal((await find(':relative:.:' + later + ':')).stdout.trim(), join(later, 'node'));
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.equal((await find(old)).stdout.trim(), join(volta, 'node'));
+  await rm(join(volta, 'node'));
+  for (const version of ['v22.2.0', 'v22.11.0', 'v20.0.0']) {
+    const path = join(dir, '.nvm/versions/node', version, 'bin');
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, 'node'), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  }
+  assert.equal((await find(old)).stdout.trim(), join(dir, '.nvm/versions/node/v22.11.0/bin/node'));
+  await rm(join(dir, '.nvm'), { recursive: true });
+  await assert.rejects(find(old), error => error.code === 1
+    && /Node\.js 22 or newer/.test(error.stderr) && /v20\.19\.0/.test(error.stderr) && /Install Node\.js 22\+/.test(error.stderr));
+  await assert.rejects(find(later + '-missing'), error => error.code === 1 && /No Node executable found/.test(error.stderr));
 });
 
 test('symlinked Stop launcher dispatches background hook without HOME or PLUGIN_ROOT', async t => {

@@ -1,11 +1,11 @@
-import { createReadStream, readFileSync, statSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { constants, createReadStream, readFileSync, statSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { PluginError, assertConversationId } from './store.mjs';
+import { PluginError, assertConversationId, isLoopbackHost } from './store.mjs';
 
 const run = promisify(execFile);
 const routes = [
@@ -13,15 +13,21 @@ const routes = [
   'jetski.product.v1.ConversationService',
   'ConversationService',
 ];
-const bridgeAgeMs = 12 * 60 * 60_000;
-const missing = () => new PluginError('LS_ENV_MISSING',
-  'Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or use agy-title-cli.mjs from run_command with the plugin data directory. Use --cache-ls there to enable a short-lived bridge.');
+const bridgeAgeMs = 7 * 24 * 60 * 60_000;
+const bridgeIssues = {
+  LS_ENV_MISSING: 'Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.',
+  LS_BRIDGE_EXPIRED: 'The cached language-server bridge has expired. Refresh it from the active Antigravity session.',
+  LS_AUTH_FAILED: 'The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.',
+  LS_UNREACHABLE: 'The Antigravity language server could not be reached. Recheck the endpoint and session.',
+};
+export const isBridgeIssue = code => Object.hasOwn(bridgeIssues, code);
+const bridgeIssue = code => new PluginError(code, bridgeIssues[code]);
 
 function normalizeAddress(address) {
   try {
     const value = String(address).trim();
     const url = new URL(value.includes('://') ? value : `http://${value}`);
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    const local = isLoopbackHost(url.hostname);
     if (!(url.protocol === 'https:' || (local && url.protocol === 'http:'))
       || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
     return url;
@@ -124,13 +130,32 @@ function annotationMeta(path) {
   }
 }
 
+const indexFailure = {
+  missing: 'The local conversation_summaries.db index is missing.',
+  permission_denied: 'The plugin cannot read the local conversation index with its current permissions.',
+  incompatible: 'The local conversation index is not a compatible SQLite conversation database.',
+  unreadable: 'The local conversation index could not be read. Check that Antigravity can open it and that SQLite is available.',
+};
+const failedIndex = indexStatus => ({ rows: [], indexStatus, indexError: indexFailure[indexStatus] });
+
 async function sqliteRows(dbPath, limit) {
   try {
-    if (!statSync(dbPath).isFile()) return [];
+    if (!(await stat(dbPath)).isFile()) return failedIndex('unreadable');
+    await access(dbPath, constants.R_OK);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return failedIndex('missing');
+    if (['EACCES', 'EPERM'].includes(error.code)) return failedIndex('permission_denied');
+    return failedIndex('unreadable');
+  }
+  try {
     const baseWhere = "(parent_conversation_id IS NULL OR parent_conversation_id = '')";
     const tableInfo = 'PRAGMA table_info(conversation_summaries)';
     const selectRows = (columns, rowLimit) => {
-      const where = columns.some(column => column.name === 'source')
+      const names = new Set(columns.map(column => column.name));
+      if (!['conversation_id', 'title', 'last_modified_time', 'parent_conversation_id'].every(name => names.has(name))) {
+        throw new PluginError('INDEX_SCHEMA_INCOMPATIBLE');
+      }
+      const where = names.has('source')
         ? `${baseWhere} AND (source IS NULL OR source != 'CORTEX_TRAJECTORY_SOURCE_CLI')`
         : baseWhere;
       return `SELECT conversation_id, title, last_modified_time, parent_conversation_id FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT ${rowLimit}`;
@@ -142,7 +167,7 @@ async function sqliteRows(dbPath, limit) {
     if (sqlite) {
       const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
       try {
-        return db.prepare(selectRows(db.prepare(tableInfo).all(), '?')).all(limit);
+        return { rows: db.prepare(selectRows(db.prepare(tableInfo).all(), '?')).all(limit), indexStatus: 'ok' };
       } finally { db.close(); }
     }
     const readSqlite = async sql => {
@@ -150,9 +175,17 @@ async function sqliteRows(dbPath, limit) {
         { timeout: 1200, maxBuffer: 1024 ** 2 });
       return JSON.parse(stdout || '[]');
     };
-    return await readSqlite(selectRows(await readSqlite(tableInfo), limit));
-  } catch {
-    return [];
+    return { rows: await readSqlite(selectRows(await readSqlite(tableInfo), limit)), indexStatus: 'ok' };
+  } catch (error) {
+    const sqliteCode = error.errcode & 0xff;
+    if (['EACCES', 'EPERM'].includes(error.code) || [3, 23].includes(sqliteCode) || /permission denied/i.test(error.stderr ?? '')) {
+      return failedIndex('permission_denied');
+    }
+    if (error.code === 'INDEX_SCHEMA_INCOMPATIBLE' || [11, 26].includes(sqliteCode)
+      || /not a database|database disk image is malformed|no such (?:table|column)/i.test(error.stderr ?? '')) {
+      return failedIndex('incompatible');
+    }
+    return failedIndex('unreadable');
   }
 }
 
@@ -166,27 +199,29 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     if (address && token) return { url: normalizeAddress(address), token };
     const cached = useCache ? store?.readBridge() : undefined;
     if (typeof cached?.token === 'string' && cached.token && typeof cached.address === 'string'
-      && cached.checkedAt <= Date.now() && Date.now() - cached.checkedAt < bridgeAgeMs) {
+      && Number.isFinite(cached.checkedAt) && cached.checkedAt <= Date.now() && Date.now() - cached.checkedAt < bridgeAgeMs) {
       return { url: normalizeAddress(cached.address), token: cached.token, cached };
     }
     if (cached) {
-      try { await store.removeBridge(cached); } catch { /* Preserve the missing-credentials error. */ }
+      try { await store.removeBridge(cached, 'LS_BRIDGE_EXPIRED'); } catch { /* Preserve the connection error. */ }
+      throw bridgeIssue('LS_BRIDGE_EXPIRED');
     }
-    throw missing();
+    const lastFailure = useCache && store?.readBridgeIssue();
+    throw bridgeIssue(isBridgeIssue(lastFailure) ? lastFailure : 'LS_ENV_MISSING');
   }
 
-  async function request(method, input, auth, route) {
+  async function request(method, input, auth, route, signal) {
     try {
-      return await requestRaw(method, input, auth, route);
+      return await requestRaw(method, input, auth, route, signal);
     } catch (error) {
-      if (auth.cached && ['LS_AUTH_FAILED', 'LS_UNREACHABLE'].includes(error.code)) {
-        try { await store.removeBridge(auth.cached); } catch { /* Preserve the original connection error. */ }
+      if (auth.cached && (error.code === 'LS_AUTH_FAILED' || error.connectionRefused)) {
+        try { await store.removeBridge(auth.cached, error.code); } catch { /* Preserve the original connection error. */ }
       }
       throw error;
     }
   }
 
-  async function requestRaw(method, input, auth, route) {
+  async function requestRaw(method, input, auth, route, signal = AbortSignal.timeout(4500)) {
     let response;
     try {
       response = await fetchImpl(new URL(`/${route}/${method}`, auth.url), {
@@ -198,13 +233,17 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
         },
         body: JSON.stringify(input),
         redirect: 'error',
-        signal: AbortSignal.timeout(4500),
+        signal,
       });
-    } catch {
-      throw new PluginError('LS_UNREACHABLE', 'The Antigravity language server could not be reached. Recheck the endpoint and session.');
+    } catch (failure) {
+      const error = bridgeIssue('LS_UNREACHABLE');
+      const cause = failure?.cause ?? failure;
+      const attempts = Array.isArray(cause?.errors) && cause.errors.length ? cause.errors : [cause];
+      error.connectionRefused = !signal.aborted && attempts.every(attempt => attempt?.code === 'ECONNREFUSED');
+      throw error;
     }
     if ([401, 403].includes(response.status)) {
-      throw new PluginError('LS_AUTH_FAILED', 'The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.');
+      throw bridgeIssue('LS_AUTH_FAILED');
     }
     if (!response.ok) {
       const error = new PluginError('LS_HTTP_ERROR', `${method} returned HTTP ${response.status}.`);
@@ -224,7 +263,7 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     }
   }
 
-  async function listPage(auth, pageSize = 50, pageToken) {
+  async function listPage(auth, pageSize = 50, pageToken, signal) {
     if (routeOrigin !== auth.url.origin) {
       healthyRoute = undefined;
       routeOrigin = auth.url.origin;
@@ -233,7 +272,7 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     let lastError;
     for (const route of candidates) {
       try {
-        const response = await request('ListConversations', { pageSize, ...(pageToken && { pageToken }) }, auth, route);
+        const response = await request('ListConversations', { pageSize, ...(pageToken && { pageToken }) }, auth, route, signal);
         const rows = response?.conversations;
         if (!Array.isArray(rows) && !(response && typeof response === 'object'
           && !Array.isArray(response) && Object.keys(response).every(key => key === 'nextPageToken'))) {
@@ -295,10 +334,10 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
     return join(localRoot, 'brain', assertConversationId(id), '.system_generated', 'logs', 'transcript.jsonl');
   }
 
-  async function localConversations(limit = 50, { includeArchived = false } = {}) {
+  async function localConversations(limit = 50, { includeArchived = false, withDiagnostics = false } = {}) {
     const fetchLimit = includeArchived ? limit : Math.min(500, Math.max(limit * 4, 100));
-    const rows = await sqliteRows(join(localRoot, 'conversation_summaries.db'), fetchLimit);
-    return rows.flatMap(row => {
+    const { rows, ...diagnostics } = await sqliteRows(join(localRoot, 'conversation_summaries.db'), fetchLimit);
+    const conversations = rows.flatMap(row => {
       let id;
       try { id = assertConversationId(row.conversation_id); } catch { return []; }
       const meta = annotationMeta(join(localRoot, 'annotations', `${id}.pbtxt`));
@@ -309,10 +348,15 @@ export function createAgyAdapter({ store, env = process.env, fetchImpl = fetch, 
         updatedAt: row.last_modified_time, parentConversationId: row.parent_conversation_id,
       }];
     }).slice(0, limit);
+    return withDiagnostics ? { conversations, ...diagnostics } : conversations;
   }
 
   return {
     listConversations, getConversation, updateConversation, localConversations, transcriptFor,
+    async probeBridge() {
+      const auth = await credentials();
+      if (isLoopbackHost(auth.url.hostname)) await listPage(auth, 1, undefined, AbortSignal.timeout(750));
+    },
     async cacheBridge() {
       const auth = await credentials(false);
       await listPage(auth, 1);

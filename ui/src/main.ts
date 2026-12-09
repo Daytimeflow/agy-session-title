@@ -1,4 +1,5 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from '@modelcontextprotocol/ext-apps';
+import { version } from '../../package.json';
 
 type Row = {
   conversationId: string;
@@ -24,7 +25,11 @@ type Settings = {
 };
 type Dashboard = {
   conversations: Row[];
-  ls: { connected: boolean; code?: string; message?: string };
+  ls: {
+    connected: boolean; code?: string; message?: string;
+    indexStatus?: 'ok' | 'missing' | 'permission_denied' | 'incompatible' | 'unreadable';
+    indexError?: string;
+  };
   settings: Settings;
   providerCatalog: Catalog;
   lastBatch: { id: string; count: number; createdAt: string } | null;
@@ -33,7 +38,7 @@ type Dashboard = {
 type Draft = { title: string; selected: boolean };
 type ItemResult = { conversationId: string; updated?: boolean; restored?: boolean; title?: string; code?: string; message?: string };
 
-const app = new App({ name: 'Session Title', version: '0.1.0' });
+const app = new App({ name: 'Session Title', version });
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const switches = get<HTMLFieldSetElement>('switches');
 const options = get<HTMLFieldSetElement>('history-options');
@@ -53,6 +58,8 @@ let busy = false;
 let rollbackArmed = false;
 let armedBatchId: string | undefined;
 let modelChoiceTouched = false;
+let connectionTimer: number | undefined;
+let checkingConnection = false;
 
 function setTheme(context: Partial<McpUiHostContext>) {
   if (context.theme) applyDocumentTheme(context.theme);
@@ -60,8 +67,8 @@ function setTheme(context: Partial<McpUiHostContext>) {
 }
 app.onhostcontextchanged = setTheme;
 
-async function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const result = await app.callServerTool({ name, arguments: args }, { timeout: 90_000 });
+async function call<T>(name: string, args: Record<string, unknown> = {}, timeout = 90_000): Promise<T> {
+  const result = await app.callServerTool({ name, arguments: args }, { timeout });
   const block = result.content?.find(item => item.type === 'text');
   const value = result.structuredContent ?? (block?.type === 'text' ? JSON.parse(block.text) : {});
   if (result.isError) throw new Error([value.code, value.message].filter(Boolean).join(' · ') || '操作失败');
@@ -97,8 +104,7 @@ function updateControls() {
   get('history-disabled').hidden = !data || historyEnabled();
   get<HTMLButtonElement>('refresh').disabled = busy || !data;
   for (const id of ['authorize', 'recheck']) {
-    const button = get<HTMLButtonElement>(id);
-    if (button && 'disabled' in button) button.disabled = busy;
+    get(id)?.setAttribute('aria-disabled', String(busy));
   }
   get<HTMLButtonElement>('apply').disabled = busy || !data?.ls.connected || !historyEnabled() || !selectedItems().length;
   applyButton.textContent = `应用选中 (${selectedItems().length})`;
@@ -111,7 +117,10 @@ function updateControls() {
   const previewUnavailable = !historyEnabled() || filter.value === 'locked';
   get<HTMLButtonElement>('preview').disabled = busy || previewUnavailable;
   previewUsesModel.disabled = previewUnavailable || !data?.settings.backgroundProvider;
-  rows.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy || button.dataset.unavailable === 'true'; });
+  rows.querySelectorAll<HTMLButtonElement>('button').forEach(button => {
+    button.disabled = busy || button.dataset.unavailable === 'true'
+      || (button.dataset.requiresConnection === 'true' && !data?.ls.connected);
+  });
   rows.querySelectorAll<HTMLInputElement>('input[type="text"], input[type="checkbox"]').forEach(input => {
     input.disabled = busy || input.dataset.unavailable === 'true';
   });
@@ -361,17 +370,93 @@ function renderSettings(refreshProvider: boolean) {
   if (typeof updateTitlePreview === 'function') updateTitlePreview();
 }
 
+const connectionReasons = new Map([
+  ['LS_ENV_MISSING', '面板尚未取得写入凭据。'],
+  ['LS_BRIDGE_EXPIRED', '桌面端写入桥接已过期。'],
+  ['LS_AUTH_FAILED', 'Antigravity 拒绝了当前的写入凭据。'],
+  ['LS_UNREACHABLE', '无法连接 Antigravity 语言服务。'],
+  ['LS_ADDRESS_INVALID', 'Antigravity 语言服务地址无效。'],
+]);
+
+function indexDiagnosis(ls?: Dashboard['ls']) {
+  switch (ls?.indexStatus) {
+    case 'missing': return '找不到本地会话索引。请在 Antigravity 打开一个本地会话生成索引，再重新检测。';
+    case 'permission_denied': return '当前账号没有权限读取本地会话索引。请用运行 Antigravity 的账号打开面板，或恢复索引的读取权限后重新检测。';
+    case 'incompatible': return '本地会话索引的格式不兼容或文件已损坏。请先恢复写入连接，从 Antigravity 读取在线会话。';
+    case 'unreadable': return '无法读取本地会话索引。请确认 Antigravity 能打开会话，随后重新检测。也可以先恢复写入连接读取在线会话。';
+    default: return '';
+  }
+}
+
+async function checkWriteConnection() {
+  if (!data || data.ls.connected || document.hidden || busy || checkingConnection) return;
+  const current = data;
+  const previous = data.ls;
+  checkingConnection = true;
+  try {
+    const ls = await call<Dashboard['ls']>('app_get_connection_status', {}, 6_000);
+    if (data !== current || data.ls !== previous || busy || document.hidden) return;
+    if (!ls.connected) {
+      data.ls = { ...ls, indexStatus: previous.indexStatus, indexError: previous.indexError };
+      if (ls.code !== previous.code) renderConnection();
+      return;
+    }
+    if (previous.indexStatus && !preview?.length) {
+      const fresh = await call<Dashboard>('app_get_dashboard');
+      if (data !== current || busy || data.ls.connected || document.hidden) return;
+      data = fresh;
+      reconcilePreview(data.conversations);
+      renderDashboard(false);
+      if (!data.ls.connected) return;
+    } else {
+      data.ls = ls;
+      renderConnection();
+    }
+    updateControls();
+    notice('写入通道已自动恢复');
+  } catch { /* A transient host failure can be rechecked on the next tick. */ }
+  finally { checkingConnection = false; }
+}
+
+function renderConnection() {
+  if (!data) return;
+  const { connected } = data.ls;
+  const connection = get('connection');
+  connection.textContent = connected ? '已连接' : '仅预览';
+  connection.dataset.tone = connected ? 'good' : '';
+  const detail = get('connection-detail');
+  const active = document.activeElement as HTMLElement | null;
+  const focusWasInBanner = connected && active && detail.contains(active);
+  detail.hidden = connected;
+  if (focusWasInBanner) restoreFocus(active, '');
+  if (connected) {
+    if (connectionTimer !== undefined) window.clearInterval(connectionTimer);
+    connectionTimer = undefined;
+  } else {
+    const code = data.ls.code ?? '';
+    const canMessage = Boolean(app.getHostCapabilities()?.message);
+    const reason = get('connection-reason');
+    const repair = get('connection-repair');
+    const index = get('index-diagnosis');
+    reason.textContent = connectionReasons.get(code) ?? 'Antigravity 写入通道暂不可用。';
+    const prepare = code === 'LS_UNREACHABLE' ? '请先确认 Antigravity 正在运行并打开当前会话。'
+      : code === 'LS_ADDRESS_INVALID' ? '请检查语言服务地址，或重新打开 Antigravity 会话。'
+      : code === 'LS_AUTH_FAILED' ? '请在当前活动会话重新获取凭据。' : '';
+    repair.textContent = prepare + (canMessage ? '发送一条消息可触发自动续桥，也可以点击“一键连接写入”。'
+      : '发送一条消息可触发自动续桥，也可以在当前会话运行 bin/agy-title-cli.mjs --cache-ls，随后重新检测。');
+    index.textContent = indexDiagnosis(data.ls);
+    index.hidden = !index.textContent;
+    get('authorize').hidden = !canMessage;
+    connectionTimer ??= window.setInterval(checkWriteConnection, 3_000);
+  }
+}
+
 function renderDashboard(refreshProvider = true) {
   if (!data) return;
-  const connection = get('connection');
-  connection.textContent = data.ls.connected ? '已连接' : '仅预览';
-  connection.dataset.tone = data.ls.connected ? 'good' : '';
-  const detail = get('connection-detail');
-  detail.hidden = data.ls.connected;
-  get('authorize').hidden = !app.getHostCapabilities()?.message;
-  get('authorize-hint').hidden = Boolean(app.getHostCapabilities()?.message);
+  renderConnection();
   get('history-count').textContent = `${data.conversations.filter(row => !row.formatted && !row.locked).length} 待整理`;
-  get('history-meta').textContent = `近期会话 ${data.conversations.length} 条${data.ls.connected ? '' : ' · 本地快照'}`;
+  get('history-meta').textContent = data.ls.indexError ? '本地快照不可用'
+    : `近期会话 ${data.conversations.length} 条${data.ls.connected ? '' : ' · 本地快照'}`;
   get('batch').textContent = data.lastBatch
     ? `上批 ${data.lastBatch.count} 条 · ${new Date(data.lastBatch.createdAt).toLocaleString()}` : '暂无可撤销批次';
   renderSettings(refreshProvider);
@@ -388,7 +473,7 @@ function renderRows() {
   if (!source.length) {
     const empty = rows.insertRow().insertCell();
     empty.colSpan = 4;
-    empty.textContent = '当前范围内没有会话。';
+    empty.textContent = indexDiagnosis(data?.ls) || '当前范围内没有会话。';
   }
   for (const row of source) {
     const tr = rows.insertRow();
@@ -437,7 +522,7 @@ function renderRows() {
     lock.textContent = row.locked ? '解锁' : '锁定';
     lock.ariaLabel = `${lock.textContent}，${original.textContent}`;
     lock.dataset.focusKey = `lock:${row.conversationId}`;
-    lock.dataset.unavailable = String(row.locked && !data?.ls.connected);
+    lock.dataset.requiresConnection = String(row.locked);
     lock.addEventListener('click', () => perform(async () => {
       hideResults();
       await call('app_toggle_lock', { conversationId: row.conversationId, locked: !row.locked });
@@ -456,7 +541,8 @@ function renderRows() {
       restore.title = `恢复为：${row.previousTitle || '未命名会话'}`;
       restore.ariaLabel = `${restore.textContent}，${original.textContent}`;
       restore.dataset.focusKey = `restore:${row.conversationId}`;
-      restore.dataset.unavailable = String(row.locked || !data?.ls.connected);
+      restore.dataset.unavailable = String(row.locked);
+      restore.dataset.requiresConnection = 'true';
       restore.addEventListener('click', () => perform(async () => {
         hideResults();
         const restored = await call<{ title: string }>('app_restore_previous_title', {
@@ -691,7 +777,7 @@ get('recheck').addEventListener('click', () => perform(async () => {
   data = await call<Dashboard>('app_get_dashboard');
   reconcilePreview(data.conversations);
   renderDashboard(false);
-  notice(data.ls.connected ? '写入通道已连接。' : '尚未连接，请在当前对话中完成授权后重新检测。');
+  notice(data.ls.connected ? '写入通道已连接。' : '尚未连接，面板会继续自动检测。');
 }));
 function hideResults() {
   const list = get('item-results');
@@ -721,9 +807,9 @@ function reconcilePreview(conversations: Row[]) {
   }
 }
 get('authorize').addEventListener('click', () => perform(async () => {
-  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: '请在当前 Antigravity 会话中使用 run_command 执行 Session Title 插件的 node <pluginRoot>/bin/agy-title-cli.mjs --cache-ls，建立写入桥接。执行完成后告诉我，我会在面板点击“重新检测”。' }] });
+  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: '请在当前 Antigravity 会话中使用 run_command 执行一次 Session Title 插件的 node <pluginRoot>/bin/agy-title-cli.mjs --cache-ls，恢复写入桥接。面板会自动检测连接状态，如果命令失败请说明原因。' }] });
   if (result.isError) throw new Error('宿主未接受连接请求，请在对话中让助手连接写入通道。');
-  notice('已向当前对话发送连接请求；执行完成后请点击“重新检测”。');
+  notice('已自动请求建立连接，完成后将自动刷新。');
 }));
 filter.addEventListener('change', () => {
   hideResults();
@@ -884,4 +970,6 @@ async function start() {
   }
 }
 
+window.addEventListener('focus', checkWriteConnection);
+document.addEventListener('visibilitychange', checkWriteConnection);
 void start();

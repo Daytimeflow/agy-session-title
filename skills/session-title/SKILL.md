@@ -23,11 +23,11 @@ providers. For Antigravity CLI, Codex CLI, and DSH CLI, use an installed
 authenticated CLI and optionally select a model. Use the CLI helper to persist
 a key from stdin. Do not ask users to paste credentials into chat.
 
-For historical cleanup, enable `dynamicHistoryRetitle`, open **历史会话**,
-choose a scope, and generate suggestions. Compare old and new titles, review
-the source label, adjust the proposals, select rows and apply. Undo the most
-recent batch with the same panel after reviewing the confirmation.
-Leave locked titles alone.
+For manual cleanup, enable the plugin and open **整理历史会话**. The
+`dynamicHistoryRetitle` switch controls automatic naming of resumed history
+and can stay off during manual preview and cleanup. Choose a scope and click
+**生成改名建议**. Review and edit the proposals, then click **应用选中**.
+Use **撤销上次批量** to review and confirm undo. Leave locked titles alone.
 
 If MCP is unavailable or returns `LS_ENV_MISSING`, run the installed plugin
 helper `bin/agy-title-cli.mjs` via `run_command` where Antigravity’s environment

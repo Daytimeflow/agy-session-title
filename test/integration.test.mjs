@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -16,11 +16,12 @@ import { createStore } from '../src/core/store.mjs';
 import { createTitleService } from '../src/core/title-service.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const execute = promisify(execFile);
 
 async function fixture(t, context = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'agy-integration-'));
   const local = join(dir, 'local');
-  const stateDir = join(dir, 'state');
+  const stateDir = join(dir, context.stateName ?? 'state');
   const rows = new Map([
     ['session-a', { id: 'session-a', state: { summary: 'Original cache title' }, annotations: { pinned: true, tags: ['work'] } }],
     ['session-b', { id: 'session-b', state: { summary: 'Original docs title' }, annotations: {} }],
@@ -45,10 +46,13 @@ async function fixture(t, context = {}) {
     }
     if (req.headers['x-antigravity-csrf-token'] !== 'mock-token'
       || req.headers['connect-protocol-version'] !== '1'
-      || req.headers['content-type'] !== 'application/json') return send(403, {});
+      || req.headers['content-type'] !== 'application/json') return send(context.authStatus ?? 403, {});
     const method = req.url.split('/').at(-1);
     const row = rows.get(body.conversationId);
-    if (method === 'ListConversations') return send(200, { conversations: [...rows.values()].slice(0, body.pageSize) });
+    if (method === 'ListConversations') {
+      await context.beforeList?.();
+      return send(200, { conversations: [...rows.values()].slice(0, body.pageSize) });
+    }
     if (!row) return send(404, {});
     if (method === 'GetConversation') return send(200, row);
     if (method === 'UpdateConversation') {
@@ -96,7 +100,7 @@ test('bundled MCP stdio launcher exposes panel resources and performs a locked, 
   t.after(() => client.close());
   await client.connect(launch);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 14);
   const open = tools.find(tool => tool.name === 'open_session_title_panel');
   assert.deepEqual(open._meta['com.google.antigravity/ui'].entrypoints.map(entry => entry.type), ['aux_pane', 'global']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_apply_retitles')._meta.ui.visibility, ['app']);
@@ -104,6 +108,7 @@ test('bundled MCP stdio launcher exposes panel resources and performs a locked, 
   assert.deepEqual(tools.find(tool => tool.name === 'app_test_provider')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_refresh_models')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_fetch_provider_models')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_get_connection_status')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'set_session_title')._meta.ui.visibility, ['model', 'app']);
   const uri = open._meta.ui.resourceUri;
   const asset = (await client.readResource({ uri })).contents[0];
@@ -186,7 +191,7 @@ test('model selection UI uses aligned fields and one action row', async () => {
   const template = await readFile(join(root, 'ui/template.html'), 'utf8');
   const styles = await readFile(join(root, 'ui/src/styles.css'), 'utf8');
   assert.doesNotMatch(template, /<details|模型与档位选择已就绪/);
-  assert.match(template, /命名设置[^]*整理历史会话/);
+  assert.match(template, /策略与开关[^]*整理历史会话/);
   assert.match(template, /class="provider-core"[\s\S]*name="kind"[\s\S]*name="modelChoice"[\s\S]*name="effort"/);
   assert.match(template, /class="actions provider-actions"[^]*id="test-provider"[^]*id="refresh-models"[^]*id="clear-key"/);
   assert.doesNotMatch(template.match(/class="provider-core"[^]*?<\/div>/)[0], /<small/);
@@ -299,30 +304,72 @@ test('missing credentials report LS_ENV_MISSING, read offline history, and bridg
   assert.deepEqual(localList.map(row => row.conversationId), ['session-a']);
   const status = await createTitleService({ store: f.store, adapter, env }).getTitleStatus();
   assert.equal(status.ls.code, 'LS_ENV_MISSING');
+  assert.equal(status.ls.indexStatus, 'ok');
   assert.equal(status.title, 'Offline annotated title');
   await assert.rejects(adapter.getConversation('session-a'), { code: 'LS_ENV_MISSING' });
-  assert.equal((await f.adapter.cacheBridge()).connected, true);
+  assert.deepEqual(await f.adapter.cacheBridge(), { connected: true, expiresInSeconds: 604800 });
   assert.equal((await stat(join(f.stateDir, 'ls_bridge.json'))).mode & 0o777, 0o600);
   assert.equal((await adapter.getConversation('session-a')).title, 'Original cache title');
 });
 
-test('cached bridge lasts twelve hours and failed cached credentials are removed without deleting newer credentials', async t => {
+test('offline history distinguishes a healthy empty index from missing, incompatible and unreadable indexes', async t => {
   const f = await fixture(t);
-  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() - 11 * 60 * 60_000 };
+  const local = f.env.AGY_SESSION_TITLE_LOCAL_ROOT;
+  const dbPath = join(local, 'conversation_summaries.db');
+  const env = { ANTIGRAVITY_CONVERSATION_ID: 'session-a' };
+  const adapter = createAgyAdapter({ store: f.store, env, localRoot: local });
+  const service = createTitleService({ store: f.store, adapter, env });
+  async function check(expected) {
+    const dashboard = await service.dashboard();
+    assert.deepEqual(dashboard.conversations, []);
+    assert.equal(dashboard.ls.code, 'LS_ENV_MISSING');
+    assert.equal(dashboard.ls.indexStatus, expected);
+    assert.equal(Boolean(dashboard.ls.indexError), expected !== 'ok');
+    assert.equal((await service.getTitleStatus()).ls.indexStatus, expected);
+    assert.equal((await service.previewHistory()).ls.indexStatus, expected);
+    assert.equal((await service.previewHistory({ conversationIds: ['session-a'] })).ls.indexStatus, expected);
+    assert.deepEqual(await adapter.localConversations(), []);
+  }
+  await check('missing');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, last_modified_time TEXT, parent_conversation_id TEXT)');
+  db.close();
+  await check('ok');
+  if (process.getuid?.() !== 0) {
+    await chmod(dbPath, 0);
+    await check('permission_denied');
+    await chmod(dbPath, 0o600);
+  }
+  const incompatible = new DatabaseSync(dbPath);
+  incompatible.exec('ALTER TABLE conversation_summaries DROP COLUMN parent_conversation_id');
+  incompatible.close();
+  await check('incompatible');
+  await writeFile(dbPath, 'not a SQLite database');
+  await check('incompatible');
+  await rm(dbPath);
+  await mkdir(dbPath);
+  await check('unreadable');
+});
+
+test('cached bridge lasts seven days and failed cached credentials are removed without deleting newer credentials', async t => {
+  const f = await fixture(t);
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() - 6 * 24 * 60 * 60_000 };
   await f.store.saveBridge(bridge);
   const adapter = createAgyAdapter({ store: f.store, env: {}, localRoot: f.env.AGY_SESSION_TITLE_LOCAL_ROOT });
   assert.equal((await adapter.listConversations(1)).length, 1);
-  await f.store.saveBridge({ ...bridge, checkedAt: Date.now() - 12 * 60 * 60_000 });
-  await assert.rejects(adapter.listConversations(1), { code: 'LS_ENV_MISSING' });
+  await f.store.saveBridge({ ...bridge, checkedAt: Date.now() - 7 * 24 * 60 * 60_000 });
+  await assert.rejects(adapter.listConversations(1), { code: 'LS_BRIDGE_EXPIRED' });
   assert.equal(f.store.readBridge(), undefined);
+  await assert.rejects(adapter.listConversations(1), { code: 'LS_BRIDGE_EXPIRED' });
   for (const [fetchImpl, code] of [
     [async () => new Response('{}', { status: 401 }), 'LS_AUTH_FAILED'],
-    [async () => { throw new Error('unreachable'); }, 'LS_UNREACHABLE'],
+    [async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }); }, 'LS_UNREACHABLE'],
   ]) {
     await f.store.saveBridge({ ...bridge, checkedAt: Date.now() });
     const failing = createAgyAdapter({ store: f.store, env: {}, fetchImpl });
     await assert.rejects(failing.listConversations(1), { code });
     assert.equal(f.store.readBridge(), undefined);
+    await assert.rejects(adapter.listConversations(1), { code });
   }
   await f.store.saveBridge(bridge);
   const fresh = { ...bridge, token: 'new-token', checkedAt: Date.now() };
@@ -335,6 +382,169 @@ test('cached bridge lasts twelve hours and failed cached credentials are removed
   const environmental = createAgyAdapter({ store: f.store, env: f.env, fetchImpl: async () => new Response('{}', { status: 401 }) });
   await assert.rejects(environmental.listConversations(1), { code: 'LS_AUTH_FAILED' });
   assert.deepEqual(f.store.readBridge(), fresh);
+});
+
+test('transport errors without a definite refusal retain the cached bridge', async t => {
+  const f = await fixture(t);
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() };
+  await f.store.saveBridge(bridge);
+  for (const cause of [
+    { code: 'ECONNRESET' },
+    { code: 'ETIMEDOUT' },
+    new AggregateError([{ code: 'ECONNREFUSED' }, { code: 'ETIMEDOUT' }]),
+  ]) {
+    const adapter = createAgyAdapter({ store: f.store, env: {}, fetchImpl: async () => {
+      throw new TypeError('fetch failed', { cause });
+    } });
+    await assert.rejects(adapter.listConversations(1), { code: 'LS_UNREACHABLE' });
+    assert.deepEqual(f.store.readBridge(), bridge);
+  }
+});
+
+const preEvent = { conversationId: 'session-a', invocationNum: 1, hookEventName: 'PreInvocation' };
+const registeredPre = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'))['Session Title'].PreInvocation[0];
+
+function runPre(f, event = preEvent, env = {}, args = ['-c', registeredPre.command]) {
+  const result = execute('/bin/bash', args, {
+    cwd: root, timeout: registeredPre.timeout * 1000, env: {
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir,
+      ...env,
+    },
+  });
+  result.child.stdin.end(JSON.stringify(event));
+  return result;
+}
+
+function hintCommand(stdout) {
+  const result = JSON.parse(stdout);
+  assert.equal(result.terminationBehavior, '');
+  assert.equal(result.injectSteps.length, 1);
+  const message = result.injectSteps[0].systemMessage.systemMessage;
+  assert.match(message, /^\[agy-session-title auto-bridge\]/);
+  const command = message.split('\n')[1];
+  assert.match(command, /^node .*agy-title-cli\.mjs.* --cache-ls --data-dir /);
+  assert.doesNotMatch(stdout, /mock-token|invalid-token/);
+  return command;
+}
+
+test('registered PreInvocation repairs a missing bridge for the running MCP and background DSH worker', async t => {
+  const f = await fixture(t, { stateName: "state's directory", legacyRoute: true });
+  await f.store.updateSettings({ mode: 'background', backgroundProvider: { kind: 'dsh-cli' } });
+  const plugin = join(f.dir, "plugin's directory");
+  await symlink(root, plugin, 'dir');
+  const launcher = join(f.dir, 'pre.sh');
+  await symlink(join(plugin, 'bin', 'session-title-pre.sh'), launcher);
+  const env = { PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT,
+    ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '', PATH: `${f.dir}:${dirname(process.execPath)}:/usr/bin:/bin` };
+  await writeFile(join(f.dir, 'dsh'), `#!/bin/sh
+test "$1 $2 $3 $4 $5 \${AGY_SESSION_TITLE_HOOK:-}" = '--profile headless --permission-mode read-only - 1' || exit 1
+test -z "\${ANTIGRAVITY_CSRF_TOKEN:-}" || exit 1
+grep -q 'User input:' || exit 1
+printf '%s\\n' 'fix|Bridge renewals'
+`, { mode: 0o755 });
+  const worker = () => execute(process.execPath, [join(root, 'dist/worker.mjs'), '--input', JSON.stringify(preEvent)], { env });
+  const client = new Client({ name: 'background-bridge-test', version: '0.1.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: '/bin/bash', args: [join(root, 'bin/session-title-mcp.sh')], env }));
+  const status = async () => (await client.callTool({ name: 'app_get_connection_status', arguments: {} })).structuredContent;
+  await assert.rejects(worker(), { code: 1 });
+  assert.equal(f.store.getWorkerStatus().code, 'LS_ENV_MISSING');
+  assert.equal((await status()).code, 'LS_ENV_MISSING');
+
+  const hint = await runPre(f, { ...preEvent, invocationNum: 2 }, { PLUGIN_ROOT: plugin }, [launcher]);
+  assert.equal(hint.stderr, '');
+  const command = hintCommand(hint.stdout);
+  assert.match(command, /plugin'\\''s directory/);
+  assert.match(command, /state'\\''s directory/);
+  const { stdout } = await execute('/bin/bash', ['-c', command], { env: { ...env, ...f.env } });
+  assert.deepEqual(JSON.parse(stdout), { connected: true, expiresInSeconds: 604800 });
+  assert.deepEqual(await status(), { connected: true });
+  const started = performance.now();
+  assert.equal((await runPre(f)).stdout, '{}\n');
+  t.diagnostic(`Registered PreInvocation with a live legacy bridge: ${(performance.now() - started).toFixed(1)} ms`);
+  await worker();
+  assert.equal(f.store.getWorkerStatus().code, 'UPDATED');
+  assert.equal(f.store.getWorkerStatus().source, 'llm');
+  assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜Bridge renewals');
+
+  const hintPath = join(f.stateDir, 'bridge-hint.json');
+  const recorded = JSON.parse(await readFile(hintPath));
+  assert.equal(recorded.lastFailure, undefined);
+  await f.store.removeBridge(f.store.readBridge());
+  assert.equal((await runPre(f, { ...preEvent, invocationNum: 3 })).stdout, '{}\n');
+});
+
+test('PreInvocation removes refused, rejected, and expired bridges and records a renewal hint', async t => {
+  const dead = createServer();
+  await new Promise(resolve => dead.listen(0, '127.0.0.1', resolve));
+  const refused = `http://127.0.0.1:${dead.address().port}`;
+  await new Promise(resolve => dead.close(resolve));
+  for (const failure of ['refused', '401', '403', 'expired']) {
+    const f = await fixture(t, { authStatus: failure === '401' ? 401 : 403 });
+    await f.store.saveBridge({
+      address: failure === 'refused' ? refused : f.env.ANTIGRAVITY_LS_ADDRESS,
+      token: failure === '401' || failure === '403' ? 'invalid-token' : 'mock-token',
+      checkedAt: Date.now() - (failure === 'expired' ? 7 * 24 * 60 * 60_000 : 0),
+    });
+    const response = await runPre(f);
+    hintCommand(response.stdout);
+    assert.match(response.stdout, new RegExp({
+      refused: 'LS_UNREACHABLE', 401: 'LS_AUTH_FAILED', 403: 'LS_AUTH_FAILED', expired: 'LS_BRIDGE_EXPIRED',
+    }[failure]));
+    assert.equal(f.store.readBridge(), undefined, failure);
+  }
+});
+
+test('a registered PreInvocation timeout retains the bridge for the next successful probe', async t => {
+  let stalled = true;
+  let probes = 0;
+  const f = await fixture(t, { beforeList: async () => {
+    probes += 1;
+    if (stalled) await delay(1200);
+  } });
+  const bridge = { address: f.env.ANTIGRAVITY_LS_ADDRESS, token: 'mock-token', checkedAt: Date.now() };
+  await f.store.saveBridge(bridge);
+  assert.equal((await runPre(f)).stdout, '{}\n');
+  assert.equal(probes, 1);
+  assert.deepEqual(f.store.readBridge(), bridge);
+  await assert.rejects(stat(join(f.stateDir, 'bridge-hint.json')), { code: 'ENOENT' });
+  stalled = false;
+  assert.equal((await runPre(f)).stdout, '{}\n');
+  assert.equal(probes, 2);
+  assert.deepEqual(f.store.readBridge(), bridge);
+});
+
+test('PreInvocation deduplicates concurrent hints and retries the same conversation after its cooldown', async t => {
+  const f = await fixture(t);
+  const another = { ...preEvent, conversationId: 'session-b' };
+  const responses = await Promise.all([runPre(f), runPre(f, another)]);
+  const [hinted] = responses.filter(result => result.stdout !== '{}\n');
+  assert.equal(responses.filter(result => result.stdout === '{}\n').length, 1);
+  hintCommand(hinted.stdout);
+  const hintPath = join(f.stateDir, 'bridge-hint.json');
+  const hint = JSON.parse(await readFile(hintPath));
+  assert.equal((await stat(hintPath)).mode & 0o777, 0o600);
+  const [id] = Object.keys(hint.conversationHints);
+  const repeated = { ...preEvent, conversationId: id, invocationNum: 10 };
+  const different = id === preEvent.conversationId ? another : preEvent;
+  assert.equal((await runPre(f, different)).stdout, '{}\n');
+  await writeFile(hintPath, JSON.stringify({ ...hint, hintedAt: Date.now() - 45_000 }));
+  assert.equal((await runPre(f, repeated)).stdout, '{}\n');
+  await writeFile(hintPath, JSON.stringify({ ...hint, hintedAt: Date.now() - 5 * 60_000,
+    conversationHints: { [id]: Date.now() - 5 * 60_000 } }));
+  hintCommand((await runPre(f, repeated)).stdout);
+  assert.equal((await runPre(f, repeated)).stdout, '{}\n');
+});
+
+test('PreInvocation returns an empty object when disabled, guarded, or already given host credentials', async t => {
+  const f = await fixture(t);
+  assert.equal((await runPre(f, preEvent, f.env)).stdout, '{}\n');
+  assert.equal((await runPre(f, preEvent, { AGY_SESSION_TITLE_HOOK: '1' })).stdout, '{}\n');
+  await f.store.updateSettings({ enabled: false });
+  assert.equal((await runPre(f)).stdout, '{}\n');
+  const direct = await execute(process.execPath, [join(root, 'dist/hook.mjs'), '--pre'], { env: { PLUGIN_DATA: f.stateDir } });
+  assert.equal(direct.stdout, '{}\n');
+  await assert.rejects(stat(join(f.stateDir, 'bridge-hint.json')), { code: 'ENOENT' });
 });
 
 test('partial apply failures and later host edits are preserved during rollback', async t => {
@@ -622,6 +832,32 @@ test('registered Stop hook dispatches the bundled worker against the mock langua
   assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜cache invalidation');
 });
 
+test('registered Stop acknowledges both default and explicit zero-config before refreshing the bridge', { timeout: 8000 }, async t => {
+  const manifest = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'));
+  const command = manifest['Session Title'].Stop[0].command;
+  for (const configured of [false, true]) {
+    let releaseProbe;
+    const pendingProbe = new Promise(resolve => { releaseProbe = resolve; });
+    const f = await fixture(t, { beforeList: () => pendingProbe });
+    if (configured) await f.store.updateSettings({ mode: 'zero-config' });
+    const started = performance.now();
+    try {
+      const { stdout } = await execute('/bin/bash', ['-c', command], {
+        cwd: root, timeout: 2000,
+        env: { ...f.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir, PLUGIN_ROOT: root },
+      });
+      assert.equal(stdout, '{}\n');
+      assert.equal(f.store.readBridge(), undefined);
+      t.diagnostic(`Registered zero-config Stop (${configured ? 'explicit' : 'default'}): ${(performance.now() - started).toFixed(1)} ms`);
+    } finally {
+      releaseProbe();
+    }
+    for (let attempt = 0; attempt < 65 && !f.store.readBridge(); attempt += 1) await delay(40);
+    assert.equal(f.store.readBridge()?.address, f.env.ANTIGRAVITY_LS_ADDRESS);
+    assert.equal(f.store.getWorkerStatus(), null);
+  }
+});
+
 test('bundled worker accepts the legacy command-line input flag', async t => {
   const f = await fixture(t);
   await promisify(execFile)(process.execPath, [
@@ -721,14 +957,24 @@ test('ID-based history preview keeps snapshot order after list changes', async t
 
 test('opening a disconnected panel tells the assistant how to establish a bridge', async t => {
   const f = await fixture(t);
+  const plugin = join(f.dir, "plugin's $(false) `false`");
+  await mkdir(join(plugin, 'dist'), { recursive: true });
+  await mkdir(join(plugin, 'bin'));
+  await copyFile(join(root, 'dist/server.mjs'), join(plugin, 'dist/server.mjs'));
+  const cli = join(plugin, 'bin/agy-title-cli.mjs');
+  await writeFile(cli, 'console.log(JSON.stringify(process.argv.slice(1)));\n');
   const client = new Client({ name: 'missing-bridge-test', version: '0.1.0' });
-  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
-    env: { PLUGIN_ROOT: root, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT }, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: process.execPath,
+    args: [join(plugin, 'dist/server.mjs'), `--data-dir=${f.stateDir}`],
+    env: { AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT }, stderr: 'pipe' });
   t.after(() => client.close());
   await client.connect(transport);
   const opened = await client.callTool({ name: 'open_session_title_panel', arguments: {} });
   assert.match(opened.content[0].text, /LS_ENV_MISSING/);
-  assert.match(opened.content[0].text, /agy-title-cli\.mjs.*--cache-ls/);
+  const command = opened.structuredContent.message.match(/run (node .* --cache-ls) in the current/)?.[1];
+  assert.ok(command);
+  const { stdout } = await execute('/bin/bash', ['-c', command], { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } });
+  assert.deepEqual(JSON.parse(stdout), [await realpath(cli), '--cache-ls']);
 });
 
 test('model history preview pages all candidates without a twelve-row model cutoff', async t => {

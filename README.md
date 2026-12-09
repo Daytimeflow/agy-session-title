@@ -1,167 +1,170 @@
-# Session Title
+<p align="center">
+  <img src="assets/logo.svg" width="80" alt="Session Title logo"><br>
+</p>
+<h1 align="center">Session Title</h1>
+<p align="center">零配置为 Antigravity 对话起名，手动改名自动锁定。<br>历史会话支持批量预览、应用和撤销。</p>
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+<p align="center">
+  <a href="https://github.com/Daytimeflow/agy-session-title/releases"><img src="https://img.shields.io/github/v/release/Daytimeflow/agy-session-title?style=flat-square&amp;label=Release" alt="Release"></a>
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-blue?style=flat-square" alt="Platform: macOS | Linux">
+  <img src="https://img.shields.io/badge/Node.js-22%2B-green?style=flat-square" alt="Node.js 22+">
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License: MIT">
+</p>
+<p align="center"><a href="#它解决什么问题">解决什么问题</a> · <a href="#怎么装最省事的办法">怎么装</a> · <a href="#两种命名模式与核心能力">核心能力</a> · <a href="#适合谁--不适合谁">适合 / 不适合</a> · <a href="#常见问题">常见问题</a> · <a href="#-关于">关于</a></p>
+<p align="center"><img src="assets/hero-promo-zh.png" alt="Session Title 整理前与自动命名后对比" width="100%"></p>
 
-Session Title gives Antigravity conversations concise, structured names such as
-`🐛 修复｜搜索缓存失效` and `📝 Docs｜Pagination guide`. Use the panel to review
-suggestions, protect a title, apply a batch, or undo the latest batch.
+## 它解决什么问题？
 
-## Install
+每天开很多 Antigravity 对话，过几天再找，标题往往说不清当时在做什么。Session Title 帮你把会话整理成容易辨认的名字，比如 `🐛 修复｜搜索缓存失效`。
 
-Use Node.js 22 or newer and a host with plugin support. The Bash launchers look
-for Node on `PATH`, in common system locations, and in Volta, fnm, asdf, mise,
-or nvm installations.
-Antigravity App 2.34.0 or newer supports the interactive panel. Text clients can
-use MCP tools and the command-line helper.
+- **零配置开箱**：默认由当前对话的助手提议标题，不需要另配模型账号。
+- **后台异步**：可选独立模型模式，Stop hook 先返回，再由后台工作进程处理；实际耗时取决于模型和连接。
+- **手改自动锁定**：检测已跟踪标题被手动修改后保护它；每个会话最多可逐步恢复之前的 5 个标题。
+- **历史批量整理**：先预览和选择，再应用；可以撤销上一次批量改名。
 
-From a release directory containing `dist/`:
+## 怎么装？（最省事的办法）
+
+需要 **macOS 或 Linux、Bash 和 Node.js 22+**。启动脚本会跳过旧版 Node，继续寻找可用版本。Antigravity App **2.34.0+** 支持交互面板；纯文本客户端可使用 MCP 工具或 CLI。Windows 暂不支持原生运行。
+
+### 方式 A：下载 Release 压缩包（推荐）
+
+从 [v0.2.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.2.0) 下载 `.zip` 或 `.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
 
 ```sh
-agy plugin validate . --strict
-agy plugin install .
+./scripts/install.sh
 ```
 
-In the desktop App you can also install the directory under **Customizations →
-Installed → Install from local directory**. For a local development symlink,
-run the following from a built checkout. Restart or reload plugins in the host
-after adding the link.
+发行包已包含运行文件，不需要 `npm install`。如果有 `agy` CLI，脚本会先严格校验再安装；否则复制到 `~/.gemini/config/plugins/agy-session-title`，之后重载插件或重启 App。也可以在 App 的 **Customizations → Installed → Install from local directory** 中直接选择解压目录。
+
+### 方式 B：克隆源码
 
 ```sh
-mkdir -p "$HOME/.gemini/config/plugins"
-ln -s "$PWD" "$HOME/.gemini/config/plugins/agy-session-title"
+git clone https://github.com/Daytimeflow/agy-session-title.git && cd agy-session-title && ./scripts/install.sh
 ```
 
-Open **Session Title** from the App’s Plugins menu, or ask the agent to call
-`open_session_title_panel`. Side-pane and full-page entrypoints both use the
-same settings. CLI and App profiles can have separate plugin data directories.
+开发时可用 `./scripts/install.sh --symlink` 链接工作目录，方便随 `git pull` 更新；源码变更涉及构建产物时仍需重新构建。目标目录已存在时，手动安装不会覆盖它。
 
-## Modes and switches
+### 首次使用：怎么触发，怎么看是否跑通？
 
-| Setting | Default | Behavior |
-| --- | --- | --- |
-| `enabled` | On | Enables automatic naming and history organization. Manual rename and batch undo are still available. |
-| `mode` | `zero-config` | The main conversation agent proposes titles through MCP without an additional model account. The Stop hook returns immediately. |
-| `autoTitle` | On | Names a new, unformatted conversation when its transcript contains the first human turn. |
-| `dynamicRetitle` | Off | When enabled, reassesses the title of a tracked conversation after a material topic change. By default, a new conversation is titled once on its first turn. |
-| `dynamicHistoryRetitle` | Off | Permits automatic renaming of resumed older sessions and independently allows further retitling of tracked history. Manual history preview and batch organization remain available independently. |
-| `lockUserEditedTitle` | On | Locks a tracked title if its annotation is replaced by a user title. |
-| `locale` | `auto` | Chooses Chinese labels for Chinese or Japanese messages and English labels for English or Russian messages. The theme follows the user's message language. `zh` and `en` override the label. |
-| `maxBytes` | 80 | Caps the complete UTF-8 title. Accepts 24–80 bytes. |
+1. 在 App 的 Plugins 菜单打开 **Session Title**，或请助手调用 `open_session_title_panel`。
+2. 新开一个对话并发送具体问题，观察会话标题是否变为类似 `🐛 修复｜搜索缓存失效` 的格式。默认模式依赖对话助手执行命名；并非每次请求都保证成功。
+3. 在插件目录运行 `bin/agy-title-cli.mjs --status` 查看连接与工作状态。需要指定会话时加 `--conversation-id YOUR_ID`；在独立终端使用 CLI 配置时可加 `--surface cli`。App 和 CLI 可能使用不同数据目录。
 
-In `background` mode, the Stop hook starts a detached worker for eligible
-events. A small shell launcher acknowledges Stop before starting Node, so Node startup stays off the host's synchronous path.
-The panel offers two ways to configure a model.
+<details>
+<summary><strong>更新、卸载、CLI 诊断与本地开发</strong></summary>
 
-- **本机 CLI 工具** automatically detects `agy`, `codex`, and `dsh`. Use an
-  installed and authenticated CLI with its local defaults, or pick a model and
-  reasoning level. **刷新模型** probes Antigravity CLI models. DSH uses its
-  read-only headless profile and applies overrides through a temporary patch.
-- **通用 API 接入** works without those CLIs. Choose OpenAI-compatible,
-  Anthropic Messages, or native Gemini, then select a vendor preset or enter a
-  custom Base URL. **拉取可用模型** combines the endpoint's model list with the
-  preset recommendations. For Vertex Express, enter the model ID and use
-  **测试连接**. Loopback Ollama and LM Studio can run without a key.
-
-Use **测试连接** to try an unsaved configuration. Base URLs accept HTTPS and
-loopback HTTP. Keep the service path (for example, `/v1` or `/anthropic`) in the
-Base URL.
-Enter an API key or its environment variable name in the panel, or pipe a key from a credential manager into the CLI:
+更新时下载并解压新发行包后重新安装；若手动安装目标已存在，先卸载旧插件再安装。符号链接安装可更新工作目录并在需要时重新构建；重载插件或重启 App。
 
 ```sh
-your-secret-command | bin/agy-title-cli.mjs --set-settings '{}' --api-key-stdin
+./scripts/uninstall.sh              # 保留设置、回退记录和缓存凭据
+./scripts/uninstall.sh --purge-data # 同时删除标准 App / CLI 插件数据
 ```
 
-The key file is restricted to mode `0600` and its configured provider endpoint.
-Changing the preset URL in the panel clears the draft key and its environment
-variable name. A previously saved key is available only on its bound endpoint.
-The panel and MCP results only report `hasApiKey`; clearing the saved key does
-not remove a key supplied by the environment. Testing sends a sample message to
-the selected provider but does not change settings or conversation state. Background and model-assisted
-preview send the relevant human messages to the provider you select. When a
-provider cannot name a new conversation, the worker can use a suggestion labeled
-`heuristic`. An existing structured title stays in place if the background
-model cannot assess a topic change. Check `--status` for the latest worker code.
+卸载脚本只移除本插件的符号链接或带安装标记的副本。通过 Antigravity 原生方式安装且没有标记的旧版本，可从 App 的已安装插件列表卸载，或运行 `agy plugin uninstall agy-session-title`。
 
-## Connections and CLI fallback
-
-Writing titles requires an active Antigravity language server and the
-`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` environment variables.
-`get_title_status` and `--status` diagnose missing credentials as
-`LS_ENV_MISSING`. The panel can still show a read-only history snapshot when
-the local conversation index is available.
-
-If MCP lacks the host's variables, run the helper through Antigravity's
-`run_command` in an environment that has them. Use the installed plugin's
-`PLUGIN_DATA` or specify the plugin data directory so the CLI, App, and hook
-share state. Use `--surface cli` to select the standard CLI profile paths when
-running the helper from a separate shell.
+`--purge-data` 删除 `~/.gemini/antigravity/plugin_data/agy-session-title` 和 `~/.gemini/antigravity-cli/plugin_data/agy-session-title`，其中包括设置、状态、回退记录、桥接缓存和保存的 API 密钥；自定义数据路径及环境变量中的密钥不受影响。自定义安装路径使用 `--dir PATH`。
 
 ```sh
-bin/agy-title-cli.mjs --status --conversation-id YOUR_ID
-bin/agy-title-cli.mjs --set --conversation-id YOUR_ID --type fix --theme "Search cache" --force
-bin/agy-title-cli.mjs --cache-ls
-```
-
-`ANTIGRAVITY_CONVERSATION_ID`, when available, supplies the default ID.
-`--cache-ls` is optional and explicit. After a live list request succeeds, it
-caches the credentials for up to 12 hours in a mode-`0600` file. Never share that
-file. Rejected or unreachable cached credentials are removed; an expired session or restarted language server can require a refresh. When supported by the host, the panel can request this connection in the current conversation and then recheck it.
-A forced manual rename pins the new title. Explicitly unlock an existing
-locked title in the panel before renaming it.
-
-## History preview and recovery
-
-Open **整理历史会话**. Select the scope, generate suggestions, review the automatically selected changed titles, and apply them.
-The panel previews up to 50 recent top-level conversations. The optional
-model preview processes eligible rows in pages of eight and labels heuristic suggestions
-when a model call fails. The local-rule preview is a quick extraction and may be less concise.
-
-The plugin records a snapshot before sending each batch write. Review
-per-row successes or failures in the panel. **撤销上次批量改名** restores eligible
-titles from the latest batch and preserves subsequent title edits or locks.
-
-Use **全部未锁定** to find a renamed session and click **恢复上个标题** in its
-action column. Each click steps back one title, up to five saved titles per
-session. Restoring a native title clears the custom title so Antigravity can
-display its own title again. The action requires a connected write channel.
-To restore a locked session, find it under **已锁定** and unlock it first.
-
-```sh
+bin/agy-title-cli.mjs --status
 bin/agy-title-cli.mjs --get-settings
 bin/agy-title-cli.mjs --set-settings '{"dynamicHistoryRetitle":true}'
+your-secret-command | bin/agy-title-cli.mjs --set-settings '{}' --api-key-stdin
+bin/agy-title-cli.mjs --cache-ls
 bin/agy-title-cli.mjs --preview-history --filter unformatted
 bin/agy-title-cli.mjs --apply-history reviewed-titles.json
 bin/agy-title-cli.mjs --rollback
 ```
 
-`reviewed-titles.json` contains an array such as:
+`--cache-ls` 须在拥有 LS 环境变量的活动 Antigravity 会话中运行，例如由助手通过 `run_command` 执行。应用前检查预览，并把选中的项目写入 JSON；`expectedTitle` 用于避免覆盖之后的修改：
 
 ```json
-[
-  {
-    "conversationId": "YOUR_ID",
-    "expectedTitle": "Previous title",
-    "title": "📝 Docs｜Pagination guide"
-  }
-]
+[{"conversationId":"YOUR_ID","expectedTitle":"旧标题","title":"🐛 修复｜搜索缓存失效"}]
 ```
 
-## Develop and release
+本地开发与检查：
 
 ```sh
 npm ci
 npm run build
 npm test
 agy plugin validate . --strict
+npm run package:release
 ```
 
-Both the standalone UI and four Node entrypoints are bundled with esbuild.
-Ship `dist/`, the three root Antigravity JSON files, `bin/`, `assets/`,
-`rules/`, `skills/`, `README.md`, and `LICENSE` together. Runtime packages
-need Node and Bash. SQLite history uses Node's read-only SQLite API or the
-`sqlite3` executable if the built-in module is unavailable.
+</details>
 
-The project is MIT licensed. Third-party licenses for the generated code are
-included in `dist/`. The title behavior follows the public
-[DSH Codex UI title engine](https://github.com/MichengAI/dsh-codex-ui/blob/main/src/session-title.ts)
-and the [DSH all-prompts retitle policy](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/session-title-all-prompts-llm/src/index.ts).
-For host behavior, see [Antigravity plugin authoring](https://antigravity.google/docs/build-plugins/)
-and [MCP Apps](https://antigravity.google/docs/mcp-apps/).
+## 两种命名模式与核心能力
+
+- **`zero-config`（默认）**：当前对话助手通过 MCP 提议标题，无需额外模型账号；Stop hook 立即返回。
+- **`background`**：回复结束后由独立后台进程命名。面板可自动探测本机 `agy`、`codex`、`dsh` CLI，使用已安装且已登录的工具；也可配置 OpenAI 兼容、Anthropic Messages、Gemini API，或本机 Ollama / LM Studio。API 地址允许 HTTPS 或回环 HTTP；本机 Ollama 和 LM Studio 可不填密钥。
+
+| 设置 | 默认 | 作用 |
+| --- | --- | --- |
+| `enabled` | 开 | 控制自动命名和历史整理；手动改名与批量撤销仍可用。 |
+| `mode` | `zero-config` | 选择当前助手或独立后台模型。 |
+| `autoTitle` | 开 | 新的未格式化会话在首条用户消息后命名。 |
+| `dynamicRetitle` | 关 | 已跟踪会话主题明显变化时重新判断标题。 |
+| `dynamicHistoryRetitle` | 关 | 允许续聊旧会话时自动补名或改名，也允许已跟踪历史会话继续改名；手动历史预览与它独立，仍需 `enabled` 开启。 |
+| `lockUserEditedTitle` | 开 | 检测已跟踪标题被手动替换后锁定。 |
+| `locale` | `auto` | 中文或日文消息用中文标签，英文或俄文用英文标签；可指定 `zh` / `en`。主题跟随消息语言。 |
+| `maxBytes` | `80` | 整个标题的 UTF-8 字节上限，可设 24–80。 |
+
+标题格式为「表情 类型｜主题」：
+
+| 类型 | 中文示例 | English example |
+| --- | --- | --- |
+| `feature` | ✨ 功能｜添加搜索 | ✨ Feature｜Add search |
+| `design` | 🎨 设计｜设置页面 | 🎨 Design｜Settings page |
+| `fix` | 🐛 修复｜缓存失效 | 🐛 Fix｜Cache expiry |
+| `optimize` | ⚡ 优化｜查询速度 | ⚡ Optimize｜Query speed |
+| `release` | 🚀 发布｜部署清单 | 🚀 Release｜Deployment checklist |
+| `explore` | 🔍 探索｜插件接口 | 🔍 Explore｜Plugin API |
+| `docs` | 📝 文档｜安装指南 | 📝 Docs｜Install guide |
+| `research` | 🔬 研究｜索引方案 | 🔬 Research｜Index options |
+
+面板最多预览近期 50 个顶层会话，可选本地规则或模型建议；模型失败时可能标记为 `heuristic`。应用前会保存批次快照；撤销时保留之后被修改或锁定的标题。单会话可在「全部未锁定」中逐次恢复上个标题；锁定会话需先解锁，写入需要连接。
+
+<details>
+<summary><strong>连接桥接、隐私与安全边界</strong></summary>
+
+写标题需要活动的 Antigravity language server，以及 `ANTIGRAVITY_LS_ADDRESS` 和 `ANTIGRAVITY_CSRF_TOKEN`。成功执行 `--cache-ls` 后，凭据缓存在插件数据目录的 `ls_bridge.json`（代码中的实际文件名），权限 `0600`，有效期最长 7 天。失效、被拒或不可达时，PreInvocation hook 可提示通过活动会话续接；同一会话提示有 5 分钟冷却。不要分享缓存文件。
+
+保存的 API Key 位于权限 `0600` 的 `secrets.json`，绑定配置的 endpoint；改地址后旧密钥不会发送到新 endpoint。面板只显示是否存在密钥。Base URL 须保留服务路径，如 `/v1`；可以在面板测试未保存的配置，测试会向所选服务发送示例消息。
+
+首次模型命名发送首条用户消息（最多 4096 UTF-8 字节）；动态改名发送当前标题与首条及最近的用户消息（最多 8 条，每条最多 1400 字节）。模型辅助的历史预览也会发送相关用户消息给所选模型。`codex` 和 `dsh` 通过 stdin 接收 prompt；受当前 CLI 协议限制，`agy` 通过 `-p` 参数传递，可能被本机进程信息观察到。使用外部服务前请自行判断消息内容是否适合发送。
+
+「一键连接写入」仅在宿主支持发送消息的对话视图中显示。从 Plugins 菜单打开独立全局面板时，可回到活动对话发一条消息触发自动续桥，或在该会话运行 `bin/agy-title-cli.mjs --cache-ls`。面板会自动重检，也可点击「重新检测」。LS 不通时，若本地 `conversation_summaries.db` 可读，面板仍可能展示只读快照；索引缺失、无权限、不兼容或不可读会分别提示。历史索引使用 Node 只读 SQLite，或在内置模块不可用时使用 `sqlite3`。写入和恢复仍需连接。
+
+</details>
+
+## 适合谁 / 不适合谁
+
+**适合**每天在 Antigravity 开多个编程会话、希望找回旧对话并自己确认批量改名的人。
+
+**不适合**需要 Windows 原生支持、离开 Antigravity 独立管理所有聊天记录，或不愿将相关用户消息发送给所选后台模型的人；后者可以使用默认模式和本地规则预览。
+
+## 常见问题
+
+**一定要配置 API Key 吗？** 不用。默认 `zero-config` 使用当前助手；后台模式才需要可用的本机 CLI 或模型 API，本机 Ollama / LM Studio 可免密钥。
+
+**为什么新对话没改名？** 确认插件已启用、会话有实际用户消息、助手完成了命名，以及 LS 写入已连接；查看 `--status`。后台模型失败时可能使用本地规则建议。
+
+**手动改名会被覆盖吗？** 默认会检测已跟踪标题的手动替换并锁定；可在面板解锁。未被跟踪的标题不应视为已有自动锁定保障。
+
+**历史整理会立刻改名吗？** 不会。先预览、选择，再应用；最多预览 50 个近期顶层会话。撤销上次批次时会保护之后的修改或锁定。
+
+**面板显示断连怎么办？** 在支持发送消息的对话视图点击「一键连接写入」。如果使用 Plugins 菜单中的独立全局面板，回到活动对话发一条消息，或在该会话运行 `bin/agy-title-cli.mjs --cache-ls`。
+
+**卸载会删对话和设置吗？** 默认删除插件并保留设置、回退记录和缓存凭据；`--purge-data` 删除上面列出的标准插件数据目录，不删除 Antigravity 对话数据库。
+
+**遇到问题去哪反馈？** 请在 [Issues](https://github.com/Daytimeflow/agy-session-title/issues) 提供系统、Node 版本和脱敏后的错误信息，不要上传密钥或桥接缓存。
+
+## 🌟 关于
+
+我是 Daytimeflow，喜欢把日常开发中反复遇到的小麻烦做成顺手的开源工具。如果它帮到了你，欢迎点个 Star。
+
+[更多我的开源工具 → Daytimeflow](https://github.com/Daytimeflow) · [MIT 许可证](LICENSE)
+
+感谢上游参考：[DSH title engine](https://github.com/MichengAI/dsh-codex-ui/blob/main/src/session-title.ts)、[DSH all-prompts policy](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/session-title-all-prompts-llm/src/index.ts)、[Antigravity plugin 文档](https://antigravity.google/docs/build-plugins/) 和 [MCP Apps 文档](https://antigravity.google/docs/mcp-apps/)。
+
+<!-- 发布小红书/公众号讲解后在此补充真实社媒链接 -->

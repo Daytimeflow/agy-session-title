@@ -64,10 +64,9 @@ function smallJson(dir, name, cap) {
   }
 }
 async function onStop() {
-  if (process.env.AGY_SESSION_TITLE_HOOK === "1") return;
-  const dir = process.env.PLUGIN_DATA;
-  if (!dir) return;
-  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
+  if (AGY_SESSION_TITLE_HOOK === "1" || !dir) return;
+  if (ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN) {
     const { spawn: spawn2 } = await import("node:child_process");
     const bridge = spawn2(process.execPath, [fileURLToPath2(new URL("./cli.mjs", import.meta.url)), "--cache-ls"], {
       detached: true,
@@ -110,10 +109,19 @@ async function onStop() {
   worker.stdin.end(JSON.stringify(input));
   worker.unref();
 }
+async function onPre() {
+  const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
+  if (AGY_SESSION_TITLE_HOOK === "1" || !PLUGIN_DATA || ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN) return;
+  if (smallJson(PLUGIN_DATA, "settings.json", 16 * 1024)?.enabled === false) return;
+  const { preInvocation } = await import(new URL("./cli.mjs", import.meta.url));
+  return preInvocation(PLUGIN_DATA);
+}
 if (isMain(import.meta.url)) {
+  let result;
   try {
-    await onStop();
+    if (process.argv[2] === "--pre") result = await onPre();
+    else await onStop();
   } catch {
   }
-  process.stdout.write("{}\n");
+  process.stdout.write(JSON.stringify(result ?? {}) + "\n");
 }
