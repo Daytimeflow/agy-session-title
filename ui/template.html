@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{SCRIPT_HASH}}'; style-src 'sha256-{{STYLE_HASH}}'; base-uri 'none'; form-action 'none'">
-  <title>Session Title</title>
+  <title data-i18n="brand">Session Title</title>
   <style>{{STYLES}}</style>
 </head>
 <body>
@@ -17,11 +17,12 @@
           <path d="M37 48h54M64 48v37m-11 0h22M37 48v8m54-8v8" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
           <path d="M88 68l4 8 8 4-8 4-4 8-4-8-8-4 8-4z" fill="#a8c1ff"/>
         </svg>
-        <h1>Session Title</h1>
+        <h1 data-i18n="brand">Session Title</h1>
       </div>
       <div class="actions">
-        <span class="status" id="connection">正在连接</span>
-        <label class="inline switch-label">启用插件 <input id="enabled" type="checkbox" switch name="enabled" disabled></label>
+        <span class="status" id="connection" data-i18n="connectionLoading">Connecting…</span>
+        <label class="inline switch-label"><span data-i18n="enabled">Enable plugin</span> <input id="enabled" type="checkbox" switch name="enabled" disabled></label>
+        <button id="ui-language" class="language-toggle" type="button" aria-label="Switch interface to Simplified Chinese" data-i18n-aria="languageSwitch"><span id="ui-language-label" lang="zh-CN" data-i18n="languageTarget">中文</span></button>
       </div>
     </header>
     <div id="connection-detail" class="connection-banner" hidden>
@@ -31,99 +32,99 @@
         <p id="index-diagnosis" class="muted" hidden></p>
       </div>
       <div class="actions">
-        <button id="authorize" class="primary" type="button" hidden>一键连接写入</button>
-        <button id="recheck" type="button">重新检测</button>
+        <button id="authorize" class="primary" type="button" hidden data-i18n="connectToWrite">Connect to edit titles</button>
+        <button id="recheck" type="button" data-i18n="recheck">Recheck</button>
       </div>
     </div>
-    <div class="views" role="tablist" aria-label="面板视图">
-      <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0">策略与开关</button>
-      <button type="button" id="tab-history" role="tab" data-view="history" aria-controls="history" aria-selected="false" tabindex="-1">整理历史会话 <span id="history-count" class="count-pill"></span></button>
+    <div class="views" role="tablist" aria-label="Panel views" data-i18n-aria="panelViews">
+      <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0" data-i18n="policyTab">Policy &amp; Switches</button>
+      <button type="button" id="tab-history" role="tab" data-view="history" aria-controls="history" aria-selected="false" tabindex="-1"><span data-i18n="historyTab">History Cleanup</span> <span id="history-count" class="count-pill"></span></button>
     </div>
     <div class="feedback-region" role="status" aria-live="polite" aria-atomic="true">
       <p id="feedback" class="feedback" hidden></p>
     </div>
     <section id="policy" role="tabpanel" aria-labelledby="tab-policy" tabindex="0">
       <fieldset id="switches" disabled>
-        <legend class="sr-only">自动命名设置</legend>
+        <legend class="sr-only" data-i18n="autoNaming">Automatic naming settings</legend>
         <section class="panel mode-panel">
-          <h2>工作方式</h2>
+          <h2 data-i18n="namingMode">Naming mode</h2>
           <div class="mode-grid">
             <label class="mode-card">
               <input type="radio" name="mode" value="zero-config">
               <span class="mode-copy">
-                <span class="mode-title"><strong>当前对话助手起名</strong><span class="mode-badge">免配置 · 推荐</span></span>
-                <small>使用当前对话的助手，无需另配模型或密钥</small>
+                <span class="mode-title"><strong data-i18n="currentAssistant">Use the current assistant</strong><span class="mode-badge" data-i18n="zeroConfigBadge">No setup · Recommended</span></span>
+                <small data-i18n="zeroConfigHint">Names the current conversation without a separate model or key.</small>
               </span>
             </label>
             <label class="mode-card">
               <input type="radio" name="mode" value="background">
               <span class="mode-copy">
-                <strong>独立模型起名</strong>
-                <small>回复结束后在后台生成标题，不占用对话轮次</small>
+                <strong data-i18n="backgroundMode">Use a separate model</strong>
+                <small data-i18n="backgroundHint">Names conversations in the background after a reply, without using an extra turn.</small>
               </span>
             </label>
           </div>
         </section>
         <section class="panel rules-card">
-          <h2>自动化规则与格式</h2>
-          <label class="setting"><span><strong>新会话自动命名</strong><small>第一轮提问后生成标题</small></span><input type="checkbox" switch name="autoTitle"></label>
-          <label class="setting"><span><strong>主题明显变化时自动改名</strong><small>同一主题的追问保留原标题</small></span><input type="checkbox" switch name="dynamicRetitle"></label>
-          <label class="setting"><span><strong>续聊时更新旧会话标题</strong><small>继续旧会话时补全或更新标题，不影响手动整理</small></span><input type="checkbox" switch name="dynamicHistoryRetitle"></label>
-          <label class="setting"><span><strong>保护手动编辑的标题</strong><small>检测到手动改名后自动锁定标题</small></span><input type="checkbox" switch name="lockUserEditedTitle"></label>
+          <h2 data-i18n="automation">Automation and format</h2>
+          <label class="setting"><span><strong data-i18n="nameNew">Name new conversations</strong><small data-i18n="nameNewHint">Generate a title after the first user message.</small></span><input type="checkbox" switch name="autoTitle"></label>
+          <label class="setting"><span><strong data-i18n="retitleOnTopic">Rename when the topic changes</strong><small data-i18n="retitleOnTopicHint">Keep the existing title for follow-ups on the same topic.</small></span><input type="checkbox" switch name="dynamicRetitle"></label>
+          <label class="setting"><span><strong data-i18n="retitleOld">Update titles when resuming older conversations</strong><small data-i18n="retitleOldHint">Add or update titles as you resume older conversations. Manual cleanup is separate.</small></span><input type="checkbox" switch name="dynamicHistoryRetitle"></label>
+          <label class="setting"><span><strong data-i18n="protectEdits">Protect manually edited titles</strong><small data-i18n="protectEditsHint">Lock the title when a manual edit is detected.</small></span><input type="checkbox" switch name="lockUserEditedTitle"></label>
           <div class="format-block">
             <div class="fields format-fields">
-              <label>类型标签语言<select name="locale"><option value="auto">跟随提问</option><option value="zh">中文</option><option value="en">English</option></select></label>
-              <label>标题字节上限<input name="maxBytes" type="number" min="24" max="80" required></label>
+              <label><span data-i18n="tagLanguage">Type label language</span><select name="locale"><option value="auto" data-i18n="followPrompt">Match the user's message</option><option value="zh" data-i18n="titleZh">Chinese</option><option value="en" data-i18n="titleEn">English</option></select></label>
+              <label><span data-i18n="byteLimit">Title byte limit</span><input name="maxBytes" type="number" min="24" max="80" required></label>
             </div>
             <div id="title-format-preview" class="title-preview" role="status" aria-live="polite">
-              <span class="muted">格式预览</span>
-              <code id="preview-type-tag" class="type-tag">🎨 设计｜</code>
-              <span id="preview-sample-text">重构会话命名工作台界面</span>
-              <span id="preview-byte-budget" class="mono muted">47 / 80 B</span>
+              <span class="muted" data-i18n="formatPreview">Format preview</span>
+              <code id="preview-type-tag" class="type-tag">🎨 Design｜</code>
+              <span id="preview-sample-text">Refactor session title workbench</span>
+              <span id="preview-byte-budget" class="mono muted">46 / 80 B</span>
             </div>
           </div>
         </section>
       </fieldset>
       <section class="panel provider" id="provider">
-        <div class="section-top"><h2>独立模型与推理档位</h2><span class="status" id="provider-summary">暂未配置</span></div>
-        <form id="provider-form"><fieldset id="provider-fields" disabled><legend class="sr-only">模型连接</legend>
+        <div class="section-top"><h2 data-i18n="backgroundSettings">Background model and reasoning</h2><span class="status" id="provider-summary" data-i18n="providerUnset">Not configured</span></div>
+        <form id="provider-form"><fieldset id="provider-fields" disabled><legend class="sr-only" data-i18n="modelConnection">Model connection</legend>
           <div class="provider-core">
-            <label><span>提供方式</span><select name="kind">
-              <option value="">暂不配置（仅使用零配置或规则）</option>
-              <optgroup label="轨道一 · 本机 CLI 工具（自动检测 · 免配 Key）">
-                <option value="agy-cli">Antigravity CLI</option><option value="codex-cli">Codex CLI</option><option value="dsh-cli">DSH CLI</option>
+            <label><span data-i18n="providerKind">Provider type</span><select name="kind">
+              <option value="" data-i18n="providerNone">None (current assistant or local rules only)</option>
+              <optgroup label="Local CLI tools (auto-detected, no key required)" data-i18n-label="localCli">
+                <option value="agy-cli" data-i18n="agy-cli">Antigravity CLI</option><option value="codex-cli" data-i18n="codex-cli">Codex CLI</option><option value="dsh-cli" data-i18n="dsh-cli">DSH CLI</option>
               </optgroup>
-              <optgroup label="轨道二 · 通用 API 接入（支持云端与本地服务）">
-                <option value="openai-compatible">OpenAI 格式 API</option><option value="anthropic-messages">Anthropic 格式 API</option><option value="google-gemini">Gemini 格式 API</option>
+              <optgroup label="Model APIs (cloud or local)" data-i18n-label="generalApi">
+                <option value="openai-compatible" data-i18n="openai-compatible">OpenAI-compatible API</option><option value="anthropic-messages" data-i18n="anthropic-messages">Anthropic Messages API</option><option value="google-gemini" data-i18n="google-gemini">Gemini API</option>
               </optgroup>
             </select></label>
-            <label id="model-field"><span>模型选择</span><select name="modelChoice"></select></label>
-            <label><span>档位 / 推理强度</span><select name="effort"></select></label>
+            <label id="model-field"><span data-i18n="chooseModel">Model</span><select name="modelChoice"></select></label>
+            <label><span data-i18n="reasoningEffort">Reasoning effort</span><select name="effort"></select></label>
           </div>
           <div class="provider-extra">
-            <label id="custom-model-field" hidden><span>自定义模型 ID</span><input name="model" autocomplete="off" maxlength="200" placeholder="输入模型 ID"></label>
-            <label id="vendor-field" hidden><span>服务商预设</span><select name="vendor"></select></label>
-            <label id="base-url" hidden><span>API 基础 URL</span><input name="baseUrl" type="url" placeholder="https://provider.example/v1" maxlength="2048"></label>
+            <label id="custom-model-field" hidden><span data-i18n="customModel">Custom model ID</span><input name="model" autocomplete="off" maxlength="200" placeholder="Enter a model ID" data-i18n-placeholder="enterModelId"></label>
+            <label id="vendor-field" hidden><span data-i18n="vendorPreset">Provider preset</span><select name="vendor"></select></label>
+            <label id="base-url" hidden><span data-i18n="baseUrl">API base URL</span><input name="baseUrl" type="url" placeholder="https://provider.example/v1" maxlength="2048" data-i18n-placeholder="baseUrlExample"></label>
             <div id="key-field" hidden>
-              <label for="provider-api-key">API Key</label>
+              <label for="provider-api-key" data-i18n="apiKey">API key</label>
               <div class="key-input">
                 <input id="provider-api-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="16384">
-                <button type="button" id="toggle-key-visibility" aria-label="显示密钥" aria-controls="provider-api-key">
+                <button type="button" id="toggle-key-visibility" aria-label="Show key" aria-controls="provider-api-key" data-i18n-aria="showKey">
                   <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round">
                     <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
                     <circle cx="12" cy="12" r="2.5"></circle>
                   </svg>
-                  <span class="btn-label" id="toggle-key-text">显示</span>
+                  <span class="btn-label" id="toggle-key-text" data-i18n="show">Show</span>
                 </button>
               </div>
             </div>
             <div id="provider-advanced-toggle-row" hidden>
-              <button type="button" id="toggle-provider-advanced" class="ghost-link" aria-expanded="false" aria-controls="advanced">高级选项（环境变量）</button>
+              <button type="button" id="toggle-provider-advanced" class="ghost-link" aria-expanded="false" aria-controls="advanced" data-i18n="providerAdvanced">Advanced (environment variable)</button>
             </div>
-            <label id="advanced" hidden><span>API Key 环境变量名</span><input name="apiKeyEnv" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY"></label>
+            <label id="advanced" hidden><span data-i18n="keyEnv">API key environment variable</span><input name="apiKeyEnv" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY" data-i18n-placeholder="keyEnvExample"></label>
           </div>
-          <p class="muted helper" id="provider-hint">独立模型起名和历史会话的「使用模型生成」共用此设置 <span id="key-status" hidden></span></p>
-          <div class="actions provider-actions"><button type="button" id="test-provider">测试连接</button><button type="submit" class="primary">保存模型设置</button><button type="button" id="save-and-enable" hidden>保存并改用独立模型起名</button><span class="spacer"></span><button type="button" id="refresh-models" hidden>刷新模型</button><button type="button" id="fetch-api-models" hidden>拉取可用模型</button><button type="button" id="clear-key" hidden>清除密钥</button></div>
+          <p class="muted helper" id="provider-hint"><span data-i18n="providerHint">These settings are used for background naming and model-assisted history cleanup.</span> <span id="key-status" hidden></span></p>
+          <div class="actions provider-actions"><button type="button" id="test-provider" data-i18n="testProvider">Test connection</button><button type="submit" class="primary" data-i18n="saveProvider">Save model settings</button><button type="button" id="save-and-enable" hidden data-i18n="saveEnable">Save and switch to a separate model</button><span class="spacer"></span><button type="button" id="refresh-models" hidden data-i18n="refreshModels">Refresh models</button><button type="button" id="fetch-api-models" hidden data-i18n="fetchModels">Fetch models</button><button type="button" id="clear-key" hidden data-i18n="clearKey">Clear saved key</button></div>
           <div class="test-result-region" role="status" aria-live="polite" aria-atomic="true">
             <p id="test-result" class="muted" hidden></p>
           </div>
@@ -131,24 +132,25 @@
       </section>
     </section>
     <section class="panel" id="history" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <div class="section-top"><div><h2 id="history-heading" tabindex="-1">整理历史会话</h2><p class="muted" id="history-meta">正在读取近期会话</p></div></div>
-      <ol class="step-strip" aria-label="操作步骤" role="list">
-        <li><span class="step-num" aria-hidden="true">1</span>选择范围并生成</li>
-        <li><span class="step-num" aria-hidden="true">2</span>审阅和微调</li>
-        <li><span class="step-num" aria-hidden="true">3</span>应用选中的标题</li>
+      <div class="section-top"><div><h2 id="history-heading" tabindex="-1" data-i18n="historyTab">History Cleanup</h2><p class="muted" id="history-meta" data-i18n="historyLoading">Loading recent conversations…</p></div></div>
+      <ol class="step-strip" aria-label="Cleanup steps" role="list" data-i18n-aria="steps">
+        <li><span class="step-num" aria-hidden="true">1</span><span data-i18n="stepGenerate">Choose a scope and generate suggestions</span></li>
+        <li><span class="step-num" aria-hidden="true">2</span><span data-i18n="stepReview">Review and edit</span></li>
+        <li><span class="step-num" aria-hidden="true">3</span><span data-i18n="stepApply">Apply selected titles</span></li>
       </ol>
-      <p class="notice" id="history-disabled" hidden>请先在顶部启用插件，再整理历史会话</p>
-      <fieldset id="history-options" disabled><legend class="sr-only">预览选项</legend>
-        <div class="actions"><label class="inline">范围 <select id="filter"><option value="unformatted">仅未规范</option><option value="all">全部未锁定</option><option value="locked">已锁定</option></select></label><label class="inline"><input id="model-preview" type="checkbox" switch> 使用模型生成</label><button id="preview" class="primary" type="button">生成改名建议</button></div>
+      <p class="notice" id="history-disabled" hidden data-i18n="enableForHistory">Enable the plugin at the top to organize history.</p>
+      <fieldset id="history-options" disabled><legend class="sr-only" data-i18n="previewOptions">Preview options</legend>
+        <div class="actions"><label class="inline"><span data-i18n="scope">Scope</span> <select id="filter"><option value="unformatted" data-i18n="unformatted">Unformatted only</option><option value="all" data-i18n="allUnlocked">All unlocked</option><option value="locked" data-i18n="locked">Locked</option></select></label><label class="inline"><input id="model-preview" type="checkbox" switch> <span data-i18n="withModel">Use a model</span></label><button id="preview" class="primary" type="button" data-i18n="generate">Generate suggestions</button></div>
       </fieldset>
-      <div class="table-region" role="region" tabindex="0" aria-label="原名与拟改标题"><table>
-        <thead><tr><th scope="col"><input type="checkbox" id="select-all" aria-label="全选或取消全选"><span class="narrow-select-label" aria-hidden="true">全选本页</span></th><th scope="col">原名与拟改新名</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-        <tbody id="rows"><tr><td colspan="4">正在加载…</td></tr></tbody>
+      <div class="table-region" role="region" tabindex="0" aria-label="Current and proposed titles" data-i18n-aria="titleTable"><table>
+        <thead><tr><th scope="col"><input type="checkbox" id="select-all" aria-label="Select or deselect all rows on this page" data-i18n-aria="togglePage"><span class="narrow-select-label" aria-hidden="true" data-i18n="selectPage">Select this page</span></th><th scope="col" data-i18n="titleColumns">Current and proposed titles</th><th scope="col" data-i18n="stateColumn">Status</th><th scope="col" data-i18n="actionsColumn">Actions</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="4" data-i18n="rowsLoading">Loading…</td></tr></tbody>
       </table></div>
-      <div class="actions footer"><button type="button" id="apply" class="primary" disabled>应用选中 (0)</button><button type="button" id="undo" disabled>撤销上次批量</button><button id="refresh" type="button">刷新列表</button><small id="batch" class="muted"></small></div>
+      <div class="actions footer"><button type="button" id="apply" class="primary" disabled data-i18n="applyInitial">Apply selected (0)</button><button type="button" id="undo" disabled data-i18n="undo">Undo last batch</button><button id="refresh" type="button" data-i18n="refreshHistory">Refresh list</button><small id="batch" class="muted"></small></div>
       <ul id="item-results" class="results" hidden></ul>
     </section>
   </main>
   <script>{{SCRIPT}}</script>
+  <template id="panel-parsed"></template>
 </body>
 </html>

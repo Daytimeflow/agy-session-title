@@ -37806,16 +37806,19 @@ var isVertex = (host) => host === "aiplatform.googleapis.com" || host.endsWith("
 var isDeepSeek = (host) => host === "deepseek.com" || host.endsWith(".deepseek.com");
 var list = (value) => Array.isArray(value) ? value : [];
 var textParts = (parts) => list(parts).map((part) => typeof part?.text === "string" ? part.text : "").join("");
+function providerIssue(code, message, diagnostic) {
+  return Object.assign(new PluginError(code, message), { diagnostic });
+}
 function apiConnection(store, provider, apiKey) {
   parseSettingsPatch({ backgroundProvider: provider });
   if (!isApiProviderKind(provider?.kind) || !provider.baseUrl) {
-    throw new PluginError("PROVIDER_UNCONFIGURED", "请选择 API 格式并填写 Base URL");
+    throw providerIssue("PROVIDER_UNCONFIGURED", "请选择 API 格式并填写 Base URL", "providerBaseUrlRequired");
   }
   const { origin, endpoint } = endpointScope(provider.baseUrl);
   const host = new URL(origin).hostname;
   const key = apiKey?.trim() || store.getApiKey(provider)?.trim();
   if (!key && !isLoopbackHost(host)) {
-    throw new PluginError("PROVIDER_UNCONFIGURED", "还没有填写 API Key（本机 Ollama / LM Studio 可留空）");
+    throw providerIssue("PROVIDER_UNCONFIGURED", "还没有填写 API Key（本机 Ollama / LM Studio 可留空）", "providerKeyRequired");
   }
   const headers = {};
   if (provider.kind === anthropic) {
@@ -37828,18 +37831,25 @@ function apiConnection(store, provider, apiKey) {
   return { endpoint, host, key, headers };
 }
 function formatProviderError(error62, api = true) {
-  if (error62 instanceof PluginError) return { code: error62.code, message: error62.message };
+  if (error62 instanceof PluginError) {
+    const { code, message: message2, diagnostic: diagnostic2, httpStatus } = error62;
+    return { code, message: message2, ...diagnostic2 && { diagnostic: diagnostic2 }, ...httpStatus && { httpStatus } };
+  }
   let message = "Unable to reach or run the model provider.";
+  let diagnostic;
   if (api) {
     if (["TimeoutError", "AbortError"].includes(error62?.name)) {
+      diagnostic = "providerTimeout";
       message = "请求超时：服务器未在限时内响应";
     } else if (["ECONNREFUSED", "ENOTFOUND"].some((code) => error62?.code === code || error62?.cause?.code === code) || error62?.message === "fetch failed") {
+      diagnostic = "providerUnreachable";
       message = "连不上服务器：请检查地址是否正确，或本地服务是否已启动";
     } else {
+      diagnostic = "providerResponseInvalid";
       message = "无法读取模型服务响应，请检查接口格式与 Base URL";
     }
   }
-  return { code: "PROVIDER_FAILED", message };
+  return { code: "PROVIDER_FAILED", message, ...diagnostic && { diagnostic } };
 }
 async function fetchApiJson(url2, options, signal) {
   const timeout = AbortSignal.timeout(apiTimeoutMs);
@@ -37857,14 +37867,14 @@ async function fetchApiJson(url2, options, signal) {
       404: "接口地址或模型不存在（HTTP 404），请检查 Base URL 与模型 ID",
       429: "服务繁忙或额度用完（HTTP 429）"
     }[status] ?? `服务返回异常（HTTP ${status}）`;
-    throw new PluginError("PROVIDER_HTTP_ERROR", message);
+    throw Object.assign(new PluginError("PROVIDER_HTTP_ERROR", message), { httpStatus: status });
   }
   return response.json();
 }
 async function callApiProvider(store, provider, prompt, signal, apiKey) {
   const { endpoint, host, headers, key } = apiConnection(store, provider, apiKey);
   const { kind, model: id2, effort } = provider;
-  if (!id2) throw new PluginError("PROVIDER_UNCONFIGURED", "请填写模型 ID");
+  if (!id2) throw providerIssue("PROVIDER_UNCONFIGURED", "请填写模型 ID", "providerModelRequired");
   const user = { role: "user", content: prompt.user };
   let url2, body;
   if (kind === anthropic) {
@@ -37902,7 +37912,7 @@ async function callApiProvider(store, provider, prompt, signal, apiKey) {
     const content = result2?.choices?.[0]?.message?.content;
     output2 = typeof content === "string" ? content : textParts(list(content).filter((part) => part?.type === "text" || part?.type === void 0));
   }
-  if (key && output2.includes(key)) throw new PluginError("PROVIDER_OUTPUT_INVALID", "模型返回了不安全的内容");
+  if (key && output2.includes(key)) throw providerIssue("PROVIDER_OUTPUT_INVALID", "模型返回了不安全的内容", "providerUnsafeOutput");
   return output2;
 }
 async function fetchProviderModels({ store, provider, apiKey, signal }) {
@@ -37932,7 +37942,7 @@ async function fetchProviderModels({ store, provider, apiKey, signal }) {
 }
 async function callProvider(store, provider, prompt, signal, apiKey) {
   const efforts = provider.kind === "dsh-cli" ? PROVIDER_PRESETS.dshEfforts : isApiProviderKind(provider.kind) ? PROVIDER_PRESETS.apiEfforts : PROVIDER_PRESETS.cliEfforts;
-  if (provider.effort && !efforts.some((item) => item.id === provider.effort)) throw new PluginError("PROVIDER_UNCONFIGURED", "The selected reasoning effort is not supported by this provider.");
+  if (provider.effort && !efforts.some((item) => item.id === provider.effort)) throw providerIssue("PROVIDER_UNCONFIGURED", "The selected reasoning effort is not supported by this provider.", "providerEffortUnsupported");
   if (isApiProviderKind(provider.kind)) return callApiProvider(store, provider, prompt, signal, apiKey);
   const env = { ...process.env, PATH: searchPath(process.env), AGY_SESSION_TITLE_HOOK: "1" };
   delete env.ANTIGRAVITY_CSRF_TOKEN;
@@ -37984,7 +37994,7 @@ ${prompt.user}`;
         let targetProvider = catalog.defaultProvider || "deepseek-official";
         let targetModel = provider.model || catalog.defaultModel;
         if (provider.model?.includes("/")) [targetProvider, targetModel] = [targetModel.slice(0, targetModel.indexOf("/")), targetModel.slice(targetModel.indexOf("/") + 1)];
-        if (!targetProvider || !targetModel) throw new PluginError("PROVIDER_UNCONFIGURED", "DSH requires a configured default provider and model when only an effort is selected.");
+        if (!targetProvider || !targetModel) throw providerIssue("PROVIDER_UNCONFIGURED", "DSH requires a configured default provider and model when only an effort is selected.", "providerDshDefaultRequired");
         const patchPath = join3(cwd, "dsh-patch.json");
         await writeFile(patchPath, JSON.stringify([{ id: "agent-default-model", config: {
           provider: targetProvider,
@@ -38675,7 +38685,7 @@ function createTitleService({ store, adapter, env = process.env }) {
 // package.json
 var package_default = {
   name: "agy-session-title",
-  version: "0.2.0",
+  version: "0.3.0",
   description: "DSH-style structured session titling plugin for Antigravity with zero-config and background modes, user-edit lock, dynamic retitling toggles, and MCP App preview UI.",
   type: "module",
   private: true,

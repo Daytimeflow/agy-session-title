@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from '@modelcontextprotocol/ext-apps';
 import { version } from '../../package.json';
+import { createTranslator, detectLanguage, persistLanguage, ToolError, type Copy, type Diagnostic } from './i18n';
 
 type Row = {
   conversationId: string;
@@ -35,6 +36,8 @@ type Dashboard = {
   lastBatch: { id: string; count: number; createdAt: string } | null;
   worker: { code?: string; source?: string; message?: string } | null;
 };
+const { locale: uiLanguage, setLanguage, t, msg, setCopy, translate, errorText, hasMessage } = createTranslator(detectLanguage(navigator));
+
 type Draft = { title: string; selected: boolean };
 type ItemResult = { conversationId: string; updated?: boolean; restored?: boolean; title?: string; code?: string; message?: string };
 
@@ -71,14 +74,14 @@ async function call<T>(name: string, args: Record<string, unknown> = {}, timeout
   const result = await app.callServerTool({ name, arguments: args }, { timeout });
   const block = result.content?.find(item => item.type === 'text');
   const value = result.structuredContent ?? (block?.type === 'text' ? JSON.parse(block.text) : {});
-  if (result.isError) throw new Error([value.code, value.message].filter(Boolean).join(' · ') || '操作失败');
+  if (result.isError) throw new ToolError(value);
   return value as T;
 }
 
-function notice(message: string, error = false) {
+function notice(copy?: Copy, error = false) {
   const feedback = get('feedback');
-  feedback.textContent = message;
-  feedback.hidden = !message;
+  setCopy(feedback, copy ?? (() => ''));
+  feedback.hidden = !copy;
   feedback.dataset.error = String(error);
 }
 
@@ -107,13 +110,13 @@ function updateControls() {
     get(id)?.setAttribute('aria-disabled', String(busy));
   }
   get<HTMLButtonElement>('apply').disabled = busy || !data?.ls.connected || !historyEnabled() || !selectedItems().length;
-  applyButton.textContent = `应用选中 (${selectedItems().length})`;
+  setCopy(applyButton, msg('apply', { count: selectedItems().length }));
   undoButton.disabled = busy || !data?.ls.connected || !data?.lastBatch?.count;
   if (rollbackArmed && data?.lastBatch?.id !== armedBatchId) {
     rollbackArmed = false;
     armedBatchId = undefined;
   }
-  undoButton.textContent = rollbackArmed ? '确认撤销上次批量' : '撤销上次批量';
+  setCopy(undoButton, msg(rollbackArmed ? 'confirmUndo' : 'undo'));
   const previewUnavailable = !historyEnabled() || filter.value === 'locked';
   get<HTMLButtonElement>('preview').disabled = busy || previewUnavailable;
   previewUsesModel.disabled = previewUnavailable || !data?.settings.backgroundProvider;
@@ -138,12 +141,12 @@ async function perform(task: () => Promise<void>) {
   busy = true;
   const region = typeof document !== 'undefined' ? document.querySelector('#policy:not([hidden]), #history:not([hidden])') : null;
   region?.setAttribute('aria-busy', 'true');
-  notice('');
+  notice();
   updateControls();
   try {
     await task();
   } catch (error) {
-    notice(error instanceof Error ? error.message : '操作失败', true);
+    notice(() => errorText(error instanceof ToolError ? error.details : undefined), true);
   } finally {
     busy = false;
     updateControls();
@@ -199,8 +202,9 @@ function updateTitlePreview() {
   const enteredBudget = switches.querySelector<HTMLInputElement>('[name="maxBytes"]')?.valueAsNumber;
   const maxBytes = enteredBudget === undefined || !Number.isFinite(enteredBudget) ? 80
     : Math.min(80, Math.max(24, Math.floor(enteredBudget)));
-  const prefix = locale === 'en' ? '🎨 Design｜' : '🎨 设计｜';
-  const theme = locale === 'en' ? 'Refactor session title workbench' : '重构会话命名工作台界面';
+  const sampleInEnglish = locale === 'en' || (locale !== 'zh' && uiLanguage() === 'en');
+  const prefix = sampleInEnglish ? '🎨 Design｜' : '🎨 设计｜';
+  const theme = sampleInEnglish ? 'Refactor session title workbench' : '重构会话命名工作台界面';
   const fittedTheme = truncateUtf8(theme, maxBytes - utf8Bytes(prefix)).trim();
   const tag = get('preview-type-tag');
   const sample = get('preview-sample-text');
@@ -255,7 +259,7 @@ function selectedVendor() {
 function renderVendors(baseUrl?: string) {
   const select = providerInput('vendor');
   const vendors = apiVendors();
-  select.replaceChildren(...vendors.map(vendor => new Option(vendor.label, vendor.id)));
+  select.replaceChildren(...vendors.map(vendor => translatedOption(vendor.id, `vendor.${vendor.id}`, vendor.label)));
   select.value = (baseUrl === undefined ? vendors[0] : vendorForEndpoint(baseUrl))?.id ?? '';
 }
 function applyVendor() {
@@ -267,12 +271,17 @@ function setKeyVisibility(visible: boolean) {
   (providerInput('apiKey') as HTMLInputElement).type = visible ? 'text' : 'password';
   const button = get('toggle-key-visibility');
   const label = button.querySelector?.('.btn-label') ?? button;
-  label.textContent = visible ? '隐藏' : '显示';
-  button.setAttribute('aria-label', visible ? '隐藏密钥' : '显示密钥');
+  setCopy(label, msg(visible ? 'hide' : 'show'));
+  setCopy(button, msg(visible ? 'showKeyValue' : 'showKey'), 'aria-label');
 }
 function resetDraftKey() {
   providerInput('apiKey').value = '';
   setKeyVisibility(false);
+}
+function translatedOption(id: string, key: string, label = id) {
+  const option = new Option(label, id);
+  if (hasMessage(key)) setCopy(option, msg(key));
+  return option;
 }
 function renderModels(value?: string) {
   const kind = providerInput('kind').value;
@@ -286,12 +295,13 @@ function renderModels(value?: string) {
   const select = providerInput('modelChoice') as HTMLSelectElement;
   select.disabled = !kind;
   if (select.disabled) {
-    select.replaceChildren(new Option('请先在左侧选择提供方式', ''));
+    select.replaceChildren(translatedOption('', 'chooseKind'));
     providerInput('model').value = '';
     providerVisibility();
     return;
   }
-  select.replaceChildren(...models.map(item => new Option(item.label, item.id)), new Option('自定义模型 ID…', '__custom__'));
+  select.replaceChildren(...models.map(item => item.id ? new Option(item.label, item.id) : translatedOption('', `model.${kind}`, item.label)),
+    translatedOption('__custom__', 'customModelOption'));
   const found = value !== undefined && models.some(item => item.id === value);
   const recommended = models[0]?.id;
   select.value = found ? value : value !== undefined || !models.length ? '__custom__' : recommended ?? '__custom__';
@@ -303,8 +313,14 @@ function renderEfforts(value?: string) {
   const select = providerInput('effort') as HTMLSelectElement;
   const efforts = data?.providerCatalog.providers[kind]?.efforts ?? [];
   select.disabled = !kind;
-  select.replaceChildren(...efforts.map(item => new Option(item.label, item.id)));
-  if (!kind) { select.add(new Option('请先选择提供方式', '')); return; }
+  const keyForEffort = (id: string) => {
+    if (!id) return apiKinds.includes(kind) ? 'effortApiDefault' : 'effortDefault';
+    if (id === 'off') return kind === 'dsh-cli' ? 'effortDshOff' : 'effortApiOff';
+    if (id === 'low' && (kind === 'agy-cli' || kind === 'codex-cli')) return 'effortCliLow';
+    return `effort.${id}`;
+  };
+  select.replaceChildren(...efforts.map(item => translatedOption(item.id, keyForEffort(item.id), item.label)));
+  if (!kind) { select.add(translatedOption('', 'chooseKind')); return; }
   if (value !== undefined && !efforts.some(item => item.id === value)) select.add(new Option(value, value));
   select.value = value ?? '';
 }
@@ -330,11 +346,11 @@ function readProvider(): Provider | null {
 function updateProviderSummary() {
   if (!data) return;
   const provider = data.settings.backgroundProvider;
-  const labels: Record<string, string> = {
-    'agy-cli': 'Antigravity CLI', 'codex-cli': 'Codex CLI', 'dsh-cli': 'DSH CLI',
-    'openai-compatible': 'OpenAI 格式', 'anthropic-messages': 'Anthropic 格式', 'google-gemini': 'Gemini 格式',
-  };
-  get('provider-summary').textContent = provider ? `当前：${labels[provider.kind] ?? provider.kind}${provider.model ? ` · ${provider.model}` : ' · 默认模型'}${provider.effort ? ` · ${provider.effort}` : ''}` : '暂未配置';
+  setCopy(get('provider-summary'), provider ? () => t('currentProvider', {
+    provider: hasMessage(provider.kind) ? t(provider.kind) : provider.kind,
+    model: provider.model || t('defaultModel'),
+    effort: provider.effort ? ` · ${hasMessage(`effort.${provider.effort}`) ? t(`effort.${provider.effort}`) : provider.effort === 'off' ? t(provider.kind === 'dsh-cli' ? 'effortDshOff' : 'effortApiOff') : provider.effort}` : '',
+  }) : msg('providerUnset'));
   get('provider').classList.toggle('active', data.settings.mode === 'background');
 }
 
@@ -349,10 +365,9 @@ function renderSettings(refreshProvider: boolean) {
   });
   if (refreshProvider) {
     const provider = data.settings.backgroundProvider;
-    const labels: Record<string, string> = { 'agy-cli': 'Antigravity CLI', 'codex-cli': 'Codex CLI', 'dsh-cli': 'DSH CLI' };
-    for (const [kind, label] of Object.entries(labels)) {
+    for (const kind of ['agy-cli', 'codex-cli', 'dsh-cli'] as const) {
       const option = (providerInput('kind') as HTMLSelectElement).querySelector<HTMLOptionElement>(`option[value="${kind}"]`);
-      if (option) option.textContent = `${label}（${data.providerCatalog.providers[kind]?.installed ? '已安装 · 免配 Key' : '未检测到'}）`;
+      if (option) setCopy(option, () => t(data?.providerCatalog.providers[kind]?.installed ? 'cliInstalled' : 'cliMissing', { name: t(kind) }));
     }
     providerInput('kind').value = provider?.kind ?? '';
     renderVendors(provider?.baseUrl ?? '');
@@ -362,7 +377,7 @@ function renderSettings(refreshProvider: boolean) {
     renderEfforts(provider ? provider.effort ?? '' : undefined);
     if (data.settings.mode === 'background') preselectProvider();
   }
-  get('key-status').textContent = data.settings.hasApiKey ? '已保存密钥或检测到环境变量（留空保留）' : '云端接口需要密钥，也可通过环境变量提供。本机 Ollama / LM Studio 可留空。';
+  setCopy(get('key-status'), msg(data.settings.hasApiKey ? 'keyAvailable' : 'keyNeeded'));
   get('clear-key').hidden = !apiKinds.includes(providerInput('kind').value) || !data.settings.hasApiKey;
   if (!modelChoiceTouched) previewUsesModel.checked = Boolean(data.settings.backgroundProvider);
   if (!data.settings.backgroundProvider) previewUsesModel.checked = false;
@@ -370,22 +385,12 @@ function renderSettings(refreshProvider: boolean) {
   if (typeof updateTitlePreview === 'function') updateTitlePreview();
 }
 
-const connectionReasons = new Map([
-  ['LS_ENV_MISSING', '面板尚未取得写入凭据。'],
-  ['LS_BRIDGE_EXPIRED', '桌面端写入桥接已过期。'],
-  ['LS_AUTH_FAILED', 'Antigravity 拒绝了当前的写入凭据。'],
-  ['LS_UNREACHABLE', '无法连接 Antigravity 语言服务。'],
-  ['LS_ADDRESS_INVALID', 'Antigravity 语言服务地址无效。'],
-]);
+const connectionReasons = new Set(['LS_ENV_MISSING', 'LS_BRIDGE_EXPIRED', 'LS_AUTH_FAILED',
+  'LS_AUTH_REJECTED', 'LS_UNREACHABLE', 'LS_ADDRESS_INVALID', 'LS_HTTP_ERROR', 'LS_RESPONSE_INVALID']);
 
 function indexDiagnosis(ls?: Dashboard['ls']) {
-  switch (ls?.indexStatus) {
-    case 'missing': return '找不到本地会话索引。请在 Antigravity 打开一个本地会话生成索引，再重新检测。';
-    case 'permission_denied': return '当前账号没有权限读取本地会话索引。请用运行 Antigravity 的账号打开面板，或恢复索引的读取权限后重新检测。';
-    case 'incompatible': return '本地会话索引的格式不兼容或文件已损坏。请先恢复写入连接，从 Antigravity 读取在线会话。';
-    case 'unreadable': return '无法读取本地会话索引。请确认 Antigravity 能打开会话，随后重新检测。也可以先恢复写入连接读取在线会话。';
-    default: return '';
-  }
+  const status = ls?.indexStatus;
+  return status && status !== 'ok' ? t(status) : '';
 }
 
 async function checkWriteConnection() {
@@ -413,7 +418,7 @@ async function checkWriteConnection() {
       renderConnection();
     }
     updateControls();
-    notice('写入通道已自动恢复');
+    notice(msg('autoReconnected'));
   } catch { /* A transient host failure can be rechecked on the next tick. */ }
   finally { checkingConnection = false; }
 }
@@ -422,7 +427,7 @@ function renderConnection() {
   if (!data) return;
   const { connected } = data.ls;
   const connection = get('connection');
-  connection.textContent = connected ? '已连接' : '仅预览';
+  setCopy(connection, msg(connected ? 'connected' : 'previewOnly'));
   connection.dataset.tone = connected ? 'good' : '';
   const detail = get('connection-detail');
   const active = document.activeElement as HTMLElement | null;
@@ -438,13 +443,14 @@ function renderConnection() {
     const reason = get('connection-reason');
     const repair = get('connection-repair');
     const index = get('index-diagnosis');
-    reason.textContent = connectionReasons.get(code) ?? 'Antigravity 写入通道暂不可用。';
-    const prepare = code === 'LS_UNREACHABLE' ? '请先确认 Antigravity 正在运行并打开当前会话。'
-      : code === 'LS_ADDRESS_INVALID' ? '请检查语言服务地址，或重新打开 Antigravity 会话。'
-      : code === 'LS_AUTH_FAILED' ? '请在当前活动会话重新获取凭据。' : '';
-    repair.textContent = prepare + (canMessage ? '发送一条消息可触发自动续桥，也可以点击“一键连接写入”。'
-      : '发送一条消息可触发自动续桥，也可以在当前会话运行 bin/agy-title-cli.mjs --cache-ls，随后重新检测。');
-    index.textContent = indexDiagnosis(data.ls);
+    setCopy(reason, () => errorText({ code: connectionReasons.has(code) ? code : undefined }, 'writeUnavailable'));
+    const prepare = code === 'LS_UNREACHABLE' ? msg('repairUnreachable')
+      : code === 'LS_ADDRESS_INVALID' ? msg('repairAddress')
+      : code === 'LS_AUTH_FAILED' || code === 'LS_AUTH_REJECTED' ? msg('repairAuth') : undefined;
+    setCopy(repair, () => [
+      prepare?.(), t(canMessage ? 'repairInPanel' : 'repairInConversation'),
+    ].filter(Boolean).join(t('sentenceGap')));
+    setCopy(index, () => indexDiagnosis(data?.ls));
     index.hidden = !index.textContent;
     get('authorize').hidden = !canMessage;
     connectionTimer ??= window.setInterval(checkWriteConnection, 3_000);
@@ -454,11 +460,14 @@ function renderConnection() {
 function renderDashboard(refreshProvider = true) {
   if (!data) return;
   renderConnection();
-  get('history-count').textContent = `${data.conversations.filter(row => !row.formatted && !row.locked).length} 待整理`;
-  get('history-meta').textContent = data.ls.indexError ? '本地快照不可用'
-    : `近期会话 ${data.conversations.length} 条${data.ls.connected ? '' : ' · 本地快照'}`;
-  get('batch').textContent = data.lastBatch
-    ? `上批 ${data.lastBatch.count} 条 · ${new Date(data.lastBatch.createdAt).toLocaleString()}` : '暂无可撤销批次';
+  const count = data.conversations.length;
+  setCopy(get('history-count'), msg('pendingCount', { count: data.conversations.filter(row => !row.formatted && !row.locked).length }));
+  setCopy(get('history-meta'), () => indexDiagnosis(data?.ls) ? t('snapshotUnavailable')
+    : t(data?.ls.connected ? 'recentCount' : 'recentSnapshotCount', { count }));
+  const batch = data.lastBatch;
+  setCopy(get('batch'), batch ? () => t('lastBatch', {
+    count: batch.count, date: new Date(batch.createdAt).toLocaleString(uiLanguage()),
+  }) : msg('noBatch'));
   renderSettings(refreshProvider);
   renderRows();
 }
@@ -473,7 +482,7 @@ function renderRows() {
   if (!source.length) {
     const empty = rows.insertRow().insertCell();
     empty.colSpan = 4;
-    empty.textContent = indexDiagnosis(data?.ls) || '当前范围内没有会话。';
+    setCopy(empty, () => indexDiagnosis(data?.ls) || t('historyEmpty'));
   }
   for (const row of source) {
     const tr = rows.insertRow();
@@ -481,7 +490,8 @@ function renderRows() {
     const old = tr.insertCell();
     const original = document.createElement('span');
     original.className = 'row-title';
-    original.textContent = row.title || '未命名会话';
+    const title = () => row.title || t('untitled');
+    setCopy(original, title);
     original.title = row.conversationId;
     old.append(original);
     if (row.firstUserMessage) {
@@ -497,8 +507,8 @@ function renderRows() {
     input.type = 'text';
     input.maxLength = 4000;
     input.value = draft.title;
-    input.placeholder = preview ? '输入完整的规范标题' : '生成建议后可编辑';
-    input.ariaLabel = `拟改新名，${original.textContent}`;
+    setCopy(input, msg(preview ? 'titlePlaceholder' : 'generateToEdit'), 'placeholder');
+    setCopy(input, () => t('proposedFor', { title: title() }), 'aria-label');
     input.readOnly = !preview || row.locked;
     input.dataset.focusKey = `input:${row.conversationId}`;
     old.append(input);
@@ -507,20 +517,21 @@ function renderRows() {
     const badge = document.createElement('span');
     badge.className = 'status';
     badge.dataset.tone = row.locked ? 'danger' : row.formatted ? 'good' : 'info';
-    badge.textContent = row.locked ? '已锁定' : row.formatted ? '已规范' : '未规范';
+    setCopy(badge, msg(row.locked ? 'locked' : row.formatted ? 'formatted' : 'needsFormatting'));
     status.append(badge);
     if (row.suggestedTitle || row.providerError) {
       const origin = document.createElement('small');
       origin.className = 'muted';
-      origin.textContent = row.providerError ? '模型失败·规则兜底' : row.source === 'llm' ? '模型建议' : '规则建议';
-      if (row.providerError) origin.title = row.providerError;
+      setCopy(origin, msg(row.providerError ? 'modelFallback' : row.source === 'llm' ? 'modelSuggestion' : 'ruleSuggestion'));
+      if (row.providerError) setCopy(origin, () => errorText({ code: row.providerError }, 'PROVIDER_FAILED'), 'title');
       status.append(origin);
     }
 
     const lock = document.createElement('button');
     lock.type = 'button';
-    lock.textContent = row.locked ? '解锁' : '锁定';
-    lock.ariaLabel = `${lock.textContent}，${original.textContent}`;
+    const lockAction = msg(row.locked ? 'unlock' : 'lock');
+    setCopy(lock, lockAction);
+    setCopy(lock, () => t('rowAction', { action: lockAction(), title: title() }), 'aria-label');
     lock.dataset.focusKey = `lock:${row.conversationId}`;
     lock.dataset.requiresConnection = String(row.locked);
     lock.addEventListener('click', () => perform(async () => {
@@ -529,7 +540,7 @@ function renderRows() {
       data = await call<Dashboard>('app_get_dashboard');
       reconcilePreview(data.conversations);
       renderDashboard(false);
-      notice(row.locked ? '已解锁，可重新生成建议。' : '已锁定，批量改名会跳过这条会话。');
+      notice(msg(row.locked ? 'unlockedNotice' : 'lockedNotice'));
     }));
     const actions = document.createElement('div');
     actions.className = 'row-actions';
@@ -537,9 +548,9 @@ function renderRows() {
     if (row.previousTitle != null) {
       const restore = document.createElement('button');
       restore.type = 'button';
-      restore.textContent = '恢复上个标题';
-      restore.title = `恢复为：${row.previousTitle || '未命名会话'}`;
-      restore.ariaLabel = `${restore.textContent}，${original.textContent}`;
+      setCopy(restore, msg('restore'));
+      setCopy(restore, () => t('restoreTo', { title: row.previousTitle || t('untitled') }), 'title');
+      setCopy(restore, () => t('rowAction', { action: t('restore'), title: title() }), 'aria-label');
       restore.dataset.focusKey = `restore:${row.conversationId}`;
       restore.dataset.unavailable = String(row.locked);
       restore.dataset.requiresConnection = 'true';
@@ -553,7 +564,7 @@ function renderRows() {
         data = await call<Dashboard>('app_get_dashboard');
         reconcilePreview(data.conversations);
         renderDashboard(false);
-        notice(`已恢复标题：${restored.title || '未命名会话'}`);
+        notice(() => t('restoredTitle', { title: restored.title || t('untitled') }));
       }));
       actions.append(restore);
     }
@@ -563,7 +574,7 @@ function renderRows() {
     check.type = 'checkbox';
     check.dataset.focusKey = `check:${row.conversationId}`;
     check.checked = draft.selected;
-    check.ariaLabel = `选择，${original.textContent}`;
+    setCopy(check, () => t('selectConversation', { title: title() }), 'aria-label');
     const updateRow = () => {
       const unavailable = !preview || row.locked || !draft.title.trim() || draft.title.trim() === row.title;
       check.dataset.unavailable = String(unavailable);
@@ -584,17 +595,21 @@ function renderRows() {
   updateControls();
 }
 
-function showResults(results: ItemResult[], kind: 'updated' | 'restored', verb: string) {
+function showResults(results: ItemResult[], kind: 'updated' | 'restored') {
   const list = get('item-results');
   list.replaceChildren();
   for (const result of results) {
     const entry = document.createElement('li');
     const title = data?.conversations.find(row => row.conversationId === result.conversationId)?.title;
-    entry.textContent = `${result.title || title || result.conversationId} · ${result[kind] ? verb : result.message ?? result.code ?? '标题未变化'}`;
+    setCopy(entry, () => {
+      const status = result[kind] ? t(kind) : result.code ? errorText(result) : t('unchanged');
+      return `${result.title || title || result.conversationId} · ${status}`;
+    });
     list.append(entry);
   }
   list.hidden = !results.length;
-  notice(`${verb} ${results.filter(result => result[kind]).length} / ${results.length} 条。`, results.some(result => Boolean(result.code)));
+  notice(() => t('batchResult', { action: t(kind), count: results.filter(result => result[kind]).length, total: results.length }),
+    results.some(result => Boolean(result.code)));
 }
 
 function resetPreview() {
@@ -626,14 +641,14 @@ const savePolicy = (event: Event) => perform(async () => {
     renderDashboard(false);
   }
   if (needsProvider) {
-    notice('已切换到后台模式并预选推荐模型，请核对后保存模型设置');
+    notice(msg('modelPreselected'));
     const provider = get('provider');
     const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     provider.setAttribute('tabindex', '-1');
     provider.focus?.({ preventScroll: true });
     provider.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
   } else {
-    notice('设置已保存。');
+    notice(msg('settingsSaved'));
   }
 });
 switches.addEventListener('change', savePolicy);
@@ -693,7 +708,7 @@ get('refresh-models').addEventListener('click', () => perform(async () => {
   const response = await call<{ providerCatalog: Catalog }>('app_refresh_models');
   data.providerCatalog = response.providerCatalog;
   renderModels(value);
-  notice('本机模型列表已刷新；探测失败时显示推荐预设。');
+  notice(msg('modelsRefreshed'));
 }));
 get('toggle-key-visibility').addEventListener('click', () => {
   setKeyVisibility((providerInput('apiKey') as HTMLInputElement).type === 'password');
@@ -704,24 +719,24 @@ get('fetch-api-models').addEventListener('click', () => perform(async () => {
   const result = get('test-result');
   result.hidden = false;
   result.dataset.error = 'false';
-  result.textContent = '正在拉取模型…';
+  setCopy(result, msg('fetchingModels'));
   try {
     const key = providerInput('apiKey').value;
-    const response = await call<{ ok: boolean; models?: ModelOption[]; message?: string }>('app_fetch_provider_models', {
+    const response = await call<{ ok: boolean; models?: ModelOption[] } & Diagnostic>('app_fetch_provider_models', {
       provider, ...(key && { apiKey: key }),
     });
     if (!response.ok) {
       result.dataset.error = 'true';
-      result.textContent = response.message ?? '拉取模型失败';
+      setCopy(result, () => errorText(response, 'fetchFailed'));
       return;
     }
     const models = response.models ?? [];
     fetchedModels = { kind: provider.kind, endpoint: normalizeEndpoint(provider.baseUrl ?? ''), models };
     renderModels(readProvider()?.model || models[0]?.id || '');
-    result.textContent = `已拉取 ${models.length} 个可用模型`;
+    setCopy(result, msg('fetchedModels', { count: models.length }));
   } catch {
     result.dataset.error = 'true';
-    result.textContent = '拉取模型失败，请重试';
+    setCopy(result, msg('fetchFailed'));
   }
 }));
 get('clear-key').addEventListener('click', () => perform(async () => {
@@ -729,36 +744,37 @@ get('clear-key').addEventListener('click', () => perform(async () => {
   data.settings = await call<Settings>('app_update_settings', { settings: {}, apiKey: '' });
   resetDraftKey();
   renderSettings(false);
-  notice('已清除保存的密钥；环境变量中的密钥不受影响。');
+  notice(msg('keyCleared'));
 }));
 get('test-provider').addEventListener('click', () => perform(async () => {
   const result = get('test-result');
   result.hidden = false;
-  result.textContent = '正在测试模型…';
+  setCopy(result, msg('testingModel'));
   result.dataset.error = 'false';
   const provider = readProvider();
-  if (!provider) { result.textContent = '请先选择引擎。'; result.dataset.error = 'true'; return; }
+  if (!provider) { setCopy(result, msg('chooseProvider')); result.dataset.error = 'true'; return; }
   try {
     const key = providerInput('apiKey').value;
-    const response = await call<{ ok: boolean; title?: string; durationMs: number; code?: string; message?: string }>('app_test_provider', {
-      provider, ...(key && { apiKey: key }),
+    const response = await call<{ ok: boolean; title?: string; durationMs: number } & Diagnostic>('app_test_provider', {
+      provider, sampleMessage: t('modelTestSample'), ...(key && { apiKey: key }),
     });
     result.dataset.error = String(!response.ok);
-    result.textContent = response.ok ? `测试成功 · ${response.durationMs}ms · ${response.title}` : `测试失败 · ${response.durationMs}ms · ${response.code ?? ''} ${response.message ?? ''}`;
+    setCopy(result, response.ok ? msg('testSuccessful', { duration: response.durationMs, title: response.title ?? '' })
+      : () => t('testFailureReason', { duration: response.durationMs, reason: errorText(response, 'testFailed') }));
   } catch (error) {
     result.dataset.error = 'true';
-    result.textContent = error instanceof Error ? error.message : '测试失败';
+    setCopy(result, () => errorText(error instanceof ToolError ? error.details : undefined, 'testFailed'));
   }
 }));
 async function saveProvider(enableBackground = false) {
     if (!data) return;
     const backgroundProvider = readProvider();
-    if (enableBackground && !backgroundProvider) throw new Error('请先选择引擎。');
+    if (enableBackground && !backgroundProvider) throw new ToolError({ diagnostic: 'chooseProvider' });
     const key = providerInput('apiKey').value;
     data.settings = await call<Settings>('app_update_settings', { settings: { backgroundProvider, ...(enableBackground && { mode: 'background' }) }, ...(key && { apiKey: key }) });
     if (!backgroundProvider) previewUsesModel.checked = false;
     renderSettings(true);
-    notice(enableBackground ? '已保存模型，并切换为「独立小模型自动起名」。' : '模型设置已保存。');
+    notice(msg(enableBackground ? 'providerEnabled' : 'providerSaved'));
 }
 providerForm.addEventListener('submit', event => {
   event.preventDefault();
@@ -777,7 +793,7 @@ get('recheck').addEventListener('click', () => perform(async () => {
   data = await call<Dashboard>('app_get_dashboard');
   reconcilePreview(data.conversations);
   renderDashboard(false);
-  notice(data.ls.connected ? '写入通道已连接。' : '尚未连接，面板会继续自动检测。');
+  notice(msg(data.ls.connected ? 'recheckConnected' : 'recheckDisconnected'));
 }));
 function hideResults() {
   const list = get('item-results');
@@ -807,9 +823,9 @@ function reconcilePreview(conversations: Row[]) {
   }
 }
 get('authorize').addEventListener('click', () => perform(async () => {
-  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: '请在当前 Antigravity 会话中使用 run_command 执行一次 Session Title 插件的 node <pluginRoot>/bin/agy-title-cli.mjs --cache-ls，恢复写入桥接。面板会自动检测连接状态，如果命令失败请说明原因。' }] });
-  if (result.isError) throw new Error('宿主未接受连接请求，请在对话中让助手连接写入通道。');
-  notice('已自动请求建立连接，完成后将自动刷新。');
+  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: t('authorizePrompt') }] });
+  if (result.isError) throw new ToolError({ diagnostic: 'authorizeFailed' });
+  notice(msg('authorizeRequested'));
 }));
 filter.addEventListener('change', () => {
   hideResults();
@@ -826,7 +842,7 @@ get('preview').addEventListener('click', () => perform(async () => {
   let offset = 0;
   const pageSize = 8;
   let failures = 0;
-  if (useModel) notice('正在用模型生成建议…');
+  if (useModel) notice(msg('generating'));
   try {
     do {
       const response = await call<{ items: Row[]; candidateIds?: string[]; ls: Dashboard['ls']; modelFailureCount?: number }>(
@@ -845,7 +861,7 @@ get('preview').addEventListener('click', () => perform(async () => {
       failures += response.modelFailureCount ?? 0;
       if (data) data.ls = response.ls;
       renderDashboard(false);
-      if (useModel) notice(`正在用模型生成建议（${preview.length} / ${candidateIds?.length ?? preview.length}）…`);
+      if (useModel) notice(msg('generationProgress', { done: preview.length, total: candidateIds?.length ?? preview.length }));
       offset += pageSize;
     } while (useModel && candidateIds && offset < candidateIds.length);
   } catch (error) {
@@ -853,8 +869,8 @@ get('preview').addEventListener('click', () => perform(async () => {
     renderDashboard(false);
     throw error;
   }
-  const detail = useModel ? ` 模型失败 ${failures} 条。` : ' 当前使用本地规则快速提取；勾选“使用模型生成”可获得完整语义标题。';
-  notice(`已生成 ${preview.length} 条建议，自动勾选 ${selectedItems().length} 条待应用。${detail}`);
+  const summary = msg('generationSummary', { count: preview.length, selected: selectedItems().length });
+  notice(() => summary() + t('sentenceGap') + (useModel ? t('generationFailures', { count: failures }) : t('generationLocal')));
 }));
 applyButton.addEventListener('click', () => perform(async () => {
   hideResults();
@@ -862,7 +878,7 @@ applyButton.addEventListener('click', () => perform(async () => {
   armedBatchId = undefined;
   const { results } = await call<{ results: ItemResult[] }>('app_apply_retitles', { items: selectedItems() });
   resetPreview();
-  showResults(results, 'updated', '已应用');
+  showResults(results, 'updated');
   await refreshAfterBatch();
 }));
 undoButton.addEventListener('click', () => {
@@ -872,7 +888,7 @@ undoButton.addEventListener('click', () => {
     rollbackArmed = true;
     armedBatchId = batchId;
     updateControls();
-    notice('再次点击确认撤销。随后手工改名或锁定的会话会保留。');
+    notice(msg('undoPrompt'));
     return;
   }
   return perform(async () => {
@@ -881,7 +897,7 @@ undoButton.addEventListener('click', () => {
     armedBatchId = undefined;
     const { results } = await call<{ results: ItemResult[] }>('app_rollback_batch');
     resetPreview();
-    showResults(results, 'restored', '已恢复');
+    showResults(results, 'restored');
     await refreshAfterBatch();
   });
 });
@@ -891,7 +907,7 @@ async function refreshAfterBatch() {
     data = await call<Dashboard>('app_get_dashboard');
   } catch (error) {
     renderDashboard(false);
-    notice(`已执行操作，但刷新列表失败：${error instanceof Error ? error.message : '请点击刷新列表'}`, true);
+    notice(() => t('batchRefreshFailed', { reason: errorText(error instanceof ToolError ? error.details : undefined) }), true);
     return;
   }
   renderDashboard(false);
@@ -950,23 +966,38 @@ function initTabs() {
     }
   }
 }
-initTabs();
+function initLanguage() {
+  const render = () => {
+    translate(document);
+    get('ui-language-label').lang = uiLanguage() === 'zh' ? 'en' : 'zh-CN';
+    updateTitlePreview();
+  };
+  get('ui-language').addEventListener('click', () => {
+    const next = uiLanguage() === 'zh' ? 'en' : 'zh';
+    setLanguage(next);
+    persistLanguage(next);
+    render();
+  });
+  render();
+}
 
 get('toggle-provider-advanced')?.addEventListener?.('click', () => {
   providerAdvancedOpen = !providerAdvancedOpen;
   providerVisibility();
 });
 
+initLanguage();
+initTabs();
+
 async function start() {
-  updateTitlePreview();
   try {
     await app.connect();
     setTheme(app.getHostContext() ?? {});
     data = await call<Dashboard>('app_get_dashboard');
     renderDashboard();
   } catch (error) {
-    get('connection').textContent = '面板连接失败';
-    notice(error instanceof Error ? error.message : '无法连接 MCP 宿主，请重新打开面板。', true);
+    setCopy(get('connection'), msg('startupFailed'));
+    notice(() => errorText(error instanceof ToolError ? error.details : undefined, 'hostUnavailable'), true);
   }
 }
 

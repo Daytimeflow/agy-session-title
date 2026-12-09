@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-09
+
+- Added a bilingual English and Simplified Chinese panel with automatic language detection and a top-bar switch that preserves drafts and selections.
+- Localized write-connection, SQLite index, provider, and history diagnostics.
+- Added Marketplace publisher metadata and English starter prompts.
+- Made English the primary README and included both language editions in the release archives.
+
 ## v0.2.0 — 2026-12-09
 
 - Added release archives with bundled runtime files, checksums, installation and uninstall scripts, and a symlink option for development checkouts.

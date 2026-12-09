@@ -17,8 +17,8 @@ for (const bundle of ['app.html', 'cli.mjs', 'hook.mjs', 'server.mjs', 'worker.m
 const files = [
   'dist', 'plugin.json', 'hooks.json', 'mcp_config.json', 'bin', 'assets/logo.svg',
   'assets/hero-promo-zh.png', 'assets/hero-promo.png', 'rules', 'skills',
-  'scripts/install.sh', 'scripts/uninstall.sh', 'LICENSE', 'README.md',
-  ...['README.en.md', 'CHANGELOG.md'].filter(path => existsSync(join(root, path))),
+  'scripts/install.sh', 'scripts/uninstall.sh', 'LICENSE', 'README.md', 'README.zh-CN.md',
+  ...['CHANGELOG.md'].filter(path => existsSync(join(root, path))),
 ];
 const release = join(root, 'release');
 mkdirSync(release, { recursive: true });
@@ -46,8 +46,9 @@ try {
   const entries = readdirSync(content).sort();
   const prefix = `${name}-v${version}`;
   const tarVersion = execFileSync('tar', ['--version'], { encoding: 'utf8' });
-  const tarOwnerArgs = tarVersion.includes('bsdtar') ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'wheel']
-    : tarVersion.includes('GNU tar') ? ['--owner=0', '--group=0', '--numeric-owner'] : undefined;
+  const tarOwnerArgs = tarVersion.includes('bsdtar')
+    ? ['--no-xattrs', '--no-mac-metadata', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'wheel']
+    : tarVersion.includes('GNU tar') ? ['--no-xattrs', '--owner=root:0', '--group=wheel:0'] : undefined;
   if (!tarOwnerArgs) throw new Error('Packaging requires BSD tar or GNU tar to normalize archive ownership.');
   const archives = [
     ['zip', ['-q', '-X', '-r'], `${prefix}.zip`],

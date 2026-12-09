@@ -1,12 +1,15 @@
 {
   "name": "agy-session-title",
   "displayName": "Session Title",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Name Antigravity conversations, protect manual titles, and review or undo history cleanup.",
   "logo": "assets/logo.svg",
+  "author": { "name": "Daytimeflow", "url": "https://github.com/Daytimeflow" },
+  "homepage": "https://github.com/Daytimeflow/agy-session-title#readme",
+  "repository": "https://github.com/Daytimeflow/agy-session-title",
   "suggestedPrompts": [
-    "打开 Session Title 面板，看看当前命名策略",
-    "把当前会话命名为简短具体的中文标题",
-    "Preview titles for my unformatted conversations before applying any changes"
+    "Open the Session Title panel to review naming policies",
+    "Rename this conversation to a concise, specific title",
+    "Preview structured titles for my unformatted history before applying"
   ]
 }

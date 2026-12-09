@@ -191,7 +191,7 @@ test('model selection UI uses aligned fields and one action row', async () => {
   const template = await readFile(join(root, 'ui/template.html'), 'utf8');
   const styles = await readFile(join(root, 'ui/src/styles.css'), 'utf8');
   assert.doesNotMatch(template, /<details|模型与档位选择已就绪/);
-  assert.match(template, /策略与开关[^]*整理历史会话/);
+  assert.match(template, /Policy &amp; Switches[^]*History Cleanup/);
   assert.match(template, /class="provider-core"[\s\S]*name="kind"[\s\S]*name="modelChoice"[\s\S]*name="effort"/);
   assert.match(template, /class="actions provider-actions"[^]*id="test-provider"[^]*id="refresh-models"[^]*id="clear-key"/);
   assert.doesNotMatch(template.match(/class="provider-core"[^]*?<\/div>/)[0], /<small/);
@@ -239,6 +239,7 @@ test('model test reports provider HTTP errors without exposing upstream content'
   const f = await fixture(t, { modelStatus: 401 });
   const response = await f.service.testProvider({ provider: { kind: 'openai-compatible', baseUrl: `${f.env.ANTIGRAVITY_LS_ADDRESS}/v1`, model: 'mock' }, apiKey: 'private-key' });
   assert.deepEqual({ ok: response.ok, code: response.code }, { ok: false, code: 'PROVIDER_HTTP_ERROR' });
+  assert.equal(response.httpStatus, 401);
   assert.doesNotMatch(JSON.stringify(response), /private-key|private upstream/);
 });
 

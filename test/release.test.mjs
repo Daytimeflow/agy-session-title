@@ -36,6 +36,10 @@ test('uninstall requires a marked copy or a symlink to the plugin and protects s
   const copy = join(scratch, 'installed copy');
   await install(copy);
   assert.equal((await readFile(join(copy, marker), 'utf8')).trim(), 'manual');
+  for (const doc of ['README.md', 'README.zh-CN.md']) {
+    assert.equal(await readFile(join(copy, doc), 'utf8'), await readFile(join(root, doc), 'utf8'));
+  }
+  await assert.rejects(stat(join(copy, 'README.en.md')), { code: 'ENOENT' });
   await uninstall(copy);
   await assert.rejects(stat(copy), { code: 'ENOENT' });
   assert.equal(await readFile(join(state, 'state.json'), 'utf8'), '{}');
@@ -70,7 +74,7 @@ test('uninstall requires a marked copy or a symlink to the plugin and protects s
 test('release tar has neutral owner names and IDs, skips AppleDouble files, and matches its checksum', async t => {
   const scratch = await fixture(t);
   const files = [
-    'dist', 'bin', 'rules', 'skills', 'assets', 'scripts', 'README.md',
+    'dist', 'bin', 'rules', 'skills', 'assets', 'scripts', 'README.md', 'README.zh-CN.md',
     'package.json', 'plugin.json', 'hooks.json', 'mcp_config.json', 'LICENSE',
   ];
   await Promise.all(files.map(file => cp(join(root, file), join(scratch, file), { recursive: true })));
@@ -83,17 +87,20 @@ test('release tar has neutral owner names and IDs, skips AppleDouble files, and 
   const gnu = tarVersion.includes('GNU tar');
   const list = async (...flags) => (await execute('tar', [...flags, '-tzvf', archive], { env })).stdout.trim().split('\n');
   const entries = await list();
-  assert.ok(entries.some(line => line.endsWith('plugin.json')));
+  for (const file of ['plugin.json', 'README.md', 'README.zh-CN.md']) {
+    assert.ok(entries.some(line => line.endsWith(' ' + file)), `Missing ${file}`);
+  }
+  assert.ok(entries.every(line => !line.endsWith(' README.en.md')));
   for (const line of entries) {
     const fields = line.trim().split(/\s+/);
     assert.doesNotMatch(line, /(?:^|[\s/])\._/);
-    if (gnu) assert.equal(fields[1], '0/0');
+    if (gnu) assert.equal(fields[1], 'root/wheel');
     else assert.deepEqual(fields.slice(2, 4), ['root', 'wheel']);
   }
-  if (!gnu) {
-    for (const line of await list('--numeric-owner')) {
-      assert.deepEqual(line.trim().split(/\s+/).slice(2, 4), ['0', '0']);
-    }
+  for (const line of await list('--numeric-owner')) {
+    const fields = line.trim().split(/\s+/);
+    if (gnu) assert.equal(fields[1], '0/0');
+    else assert.deepEqual(fields.slice(2, 4), ['0', '0']);
   }
   const checksum = createHash('sha256').update(await readFile(archive)).digest('hex');
   assert.equal(await readFile(archive + '.sha256', 'utf8'), checksum + '  ' + name + '\n');

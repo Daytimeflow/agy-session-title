@@ -6,6 +6,31 @@ import test from 'node:test';
 import { PROVIDER_PRESETS } from '../src/core/provider.mjs';
 import { assembleSessionTitle } from '../src/core/title-engine.mjs';
 
+const i18nSource = await readFile(new URL('../ui/src/i18n.ts', import.meta.url), 'utf8');
+const i18nCode = (await transform(i18nSource, { loader: 'ts', format: 'cjs' })).code;
+
+function panelI18n(context, navigator = { language: 'zh-CN' }, storage) {
+  const module = { exports: {} };
+  runInNewContext(i18nCode, { module, navigator, ...(storage && { localStorage: storage }) });
+  const { detectLanguage, persistLanguage, createTranslator, ToolError } = module.exports;
+  const { locale, setCopy, ...translator } = createTranslator(detectLanguage(navigator));
+  Object.assign(context, translator, { uiLanguage: locale, persistLanguage, ToolError,
+    setCopy(node, copy, attribute) {
+      // Older focused unit fixtures use plain objects as elements.
+      if (attribute) {
+        node.getAttribute ??= name => node.attributes?.[name] ?? null;
+        node.setAttribute ??= (name, value) => { node[name] = value; };
+      }
+      setCopy(node, copy, attribute);
+    },
+  });
+}
+
+function runPanelSnippet(code, context) {
+  panelI18n(context);
+  return runInNewContext(code, context);
+}
+
 test('UI model and effort selections follow engine and vendor changes and preserve saved values', async () => {
   const source = await readFile(new URL('../ui/src/main.ts', import.meta.url), 'utf8');
   const functions = source.slice(source.indexOf('function providerInput('), source.indexOf('function updateProviderSummary('));
@@ -38,7 +63,7 @@ test('UI model and effort selections follow engine and vendor changes and preser
       'anthropic-messages': { models: [], efforts: PROVIDER_PRESETS.apiEfforts },
       'google-gemini': { models: [], efforts: PROVIDER_PRESETS.apiEfforts },
     }, vendors } } };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   for (const kind of ['agy-cli', 'codex-cli', 'dsh-cli']) {
     fields.kind.value = kind; fields.kind.change();
     assert.equal(fields.modelChoice.value, ''); assert.equal(fields.effort.value, '');
@@ -119,7 +144,7 @@ test('UI model and effort selections follow engine and vendor changes and preser
   fields.model.value = 'manually-entered-id';
   await nodes['fetch-api-models'].handlers.click();
   assert.equal(context.readProvider().model, 'manually-entered-id');
-  response = { ok: false, message: '服务繁忙或额度用完（HTTP 429）' };
+  response = { ok: false, code: 'PROVIDER_HTTP_ERROR', httpStatus: 429, message: '服务繁忙或额度用完（HTTP 429）' };
   await nodes['fetch-api-models'].handlers.click();
   assert.match(nodes['test-result'].textContent, /额度用完/);
   fields.kind.value = 'agy-cli';
@@ -150,7 +175,7 @@ test('history selection, authorization message and save-and-enable actions work'
     rows: { querySelectorAll: () => checks }, Event: class {},
     updateControls() {}, perform: fn => fn(),
     app: { async sendMessage(value) { sent = value; return {}; } },
-    notice(value) { message = value; notices.push(value); },
+    notice(copy) { message = copy?.(); notices.push(message); },
     providerForm: { addEventListener: (name, fn) => { handlers[`form:${name}`] = fn; } },
     readProvider: () => ({ kind: 'dsh-cli', model: 'model', effort: 'off' }),
     providerInput: () => ({ value: '' }),
@@ -172,7 +197,7 @@ test('history selection, authorization message and save-and-enable actions work'
     renderSettings() {}, renderDashboard() { rendered.push(context.preview.length); }, resetPreview() { drafts.clear(); }, drafts,
     selectedItems: () => [...drafts.values()].filter(draft => draft.selected),
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   handlers['all:change']();
   assert.deepEqual(checks.map(check => check.checked), [true, true]);
   context.selectAll.checked = false;
@@ -214,7 +239,7 @@ test('configured engine defaults model preview on until the user changes it', as
     providerInput: () => ({ value: '' }), get: id => nodes[id], updateProviderSummary() {},
     previewUsesModel: { checked: false }, modelChoiceTouched: false, apiKinds: [],
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   context.renderSettings(false);
   assert.equal(context.previewUsesModel.checked, true);
   context.modelChoiceTouched = true;
@@ -250,7 +275,7 @@ test('busy history controls disable every inline editor and checkbox without cle
     providerInput: () => ({ value: '' }),
     rows: { querySelectorAll: selector => ({ button: [unlock, restore], 'input[type="checkbox"]': [check, locked] }[selector] ?? [text, check, locked]) },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   context.updateControls();
   assert.ok([selectAll, text, check, locked].every(input => input.disabled));
   assert.equal(previewButton.disabled, true);
@@ -315,11 +340,11 @@ test('visible, idle panel rechecks without rebuilding drafts and stops polling a
       return 1;
     } },
     app: { getHostCapabilities: () => ({ message: {} }) }, get: id => nodes[id],
-    notice: value => notices.push(value), updateControls: () => { updates += 1; },
+    notice: copy => notices.push(copy?.()), updateControls: () => { updates += 1; },
     restoreFocus: () => assert.fail('Focus should remain in the draft input'),
     call: name => { assert.equal(name, 'app_get_connection_status'); checks += 1; return nextStatus(); },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   context.renderConnection();
   assert.equal(detail.hidden, false);
   assert.match(nodes['connection-reason'].textContent, /尚未取得/);
@@ -398,7 +423,7 @@ test('panel names disconnection causes and renders index failures in the empty h
     get: id => nodes[id], rows: { replaceChildren() {}, insertRow: () => ({ insertCell: () => cell }) },
     updateControls() {},
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   for (const [code, reason] of [
     ['LS_ENV_MISSING', /尚未取得/], ['LS_BRIDGE_EXPIRED', /过期/],
     ['LS_AUTH_FAILED', /拒绝/], ['LS_UNREACHABLE', /无法连接/],
@@ -449,7 +474,7 @@ test('refresh and recheck reconcile history previews and recheck preserves provi
       perform: fn => fn(), call: async () => dashboard, data: undefined, preview: original,
       drafts, rollbackArmed: true, armedBatchId: 'previous', renderDashboard: (refreshProvider = true) => rendered.push(refreshProvider), notice() {},
     };
-    runInNewContext(code, context);
+    runPanelSnippet(code, context);
     await handlers[action]();
     assert.equal(context.rollbackArmed, false);
     assert.deepEqual(Array.from(context.preview, row => ({ ...row })), [{ ...original[0], previousTitle: 'older' }]);
@@ -499,7 +524,7 @@ test('history actions clear old item results and a failed preview discards parti
       return { items: [partial], candidateIds: ['partial', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'], ls: dashboard.ls };
     },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   await assert.rejects(handlers.preview(), error => error === failure);
   assert.equal(pages, 2);
   assert.equal(context.preview, undefined);
@@ -520,7 +545,9 @@ test('tabs support roving keyboard focus and API environment settings are disclo
   const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const snippets = [
     part('function providerInput(', 'function updateProviderSummary('),
-    part('function initTabs(', 'async function start('),
+    part('function initTabs(', 'function initLanguage('),
+    part("get('toggle-provider-advanced')?.addEventListener", 'initLanguage();'),
+    'initTabs();',
   ];
   const code = (await transform(snippets.join('\n'), { loader: 'ts', format: 'cjs' })).code;
   const element = (attributes = {}) => ({
@@ -558,7 +585,7 @@ test('tabs support roving keyboard focus and API environment settings are disclo
     },
     providerForm: { elements: { namedItem: name => fields[name] } },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   const assertActiveTab = active => {
     assert.equal(views.dataset.tabIndicator, 'ready');
     assert.equal(indicatorStyle.get('--tab-x'), `${tabs[active].offsetLeft}px`);
@@ -622,7 +649,7 @@ test('title preview uses localized engine prefixes and an actual UTF-8 byte budg
     TextEncoder, get: id => nodes[id],
     switches: { querySelector: selector => selector === '[name="locale"]' ? locale : budget },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   assert.doesNotThrow(() => context.updateTitlePreview());
   context.document = {};
   for (const [language, entered, prefix, theme, max] of [
@@ -677,7 +704,7 @@ test('completed apply and rollback clear drafts and keep results when dashboard 
       data: { conversations: [row], lastBatch: { id: 'newer', count: 1 } }, preview: [row],
       drafts: new Map([[row.conversationId, { selected: true }]]),
       renderDashboard: refreshProvider => renders.push(refreshProvider),
-      notice: (message, error) => notices.push([message, error]),
+      notice: (copy, error) => notices.push([copy?.(), error]),
       call: async name => {
         calls.push(name);
         if (name === tool) return { results: [result] };
@@ -687,7 +714,7 @@ test('completed apply and rollback clear drafts and keep results when dashboard 
         throw new Error('dashboard unavailable');
       },
     };
-    runInNewContext(code, context);
+    runPanelSnippet(code, context);
     if (action === 'undo') {
       await click();
       assert.deepEqual(calls, []);
@@ -698,7 +725,7 @@ test('completed apply and rollback clear drafts and keep results when dashboard 
     assert.deepEqual(renders, [false]);
     assert.equal(context.rollbackArmed, false);
     assert.equal(list.hidden, false);
-    assert.deepEqual(notices.at(-1), ['已执行操作，但刷新列表失败：dashboard unavailable', true]);
+    assert.deepEqual(notices.at(-1), ['已执行操作，但刷新列表失败：操作失败，请重试。', true]);
   }
 });
 
@@ -736,7 +763,7 @@ test('row lock, row restore and policy save clear old item results before writin
       return name === 'app_get_dashboard' ? dashboard : { title: 'previous' };
     },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   context.renderRows();
   const controls = Object.fromEntries(created.filter(node => node.dataset.focusKey).map(node => [node.dataset.focusKey, node]));
   assert.deepEqual(Object.keys(controls).sort(), ['check:row', 'input:row', 'lock:row', 'restore:row']);
@@ -783,7 +810,7 @@ test('perform restores displaced focus without moving focus from the body', asyn
   };
   document.getElementById = id => historyControls[id] ?? null;
   const context = { document, CSS: { escape: value => value }, busy: false, updateControls() {}, notice() {} };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   for (const [initial, available, actions, controls, focusDuringOperation, expected] of [
     [original, replacement, [nextRow], { filter }, body, replacement],
     [original, element('lock:row', true), [nextRow], { filter }, body, nextRow],
@@ -826,7 +853,7 @@ test('policy saves rerender cleared previews on refresh failure and respect redu
       return args.settings;
     },
   };
-  runInNewContext(code, context);
+  runPanelSnippet(code, context);
   await assert.rejects(context.savePolicy({ target: { name: 'maxBytes', type: 'number', valueAsNumber: 37 } }), error => error === failure);
   assert.deepEqual(rendered, [[false, undefined, 0]]);
   assert.equal(context.data.settings.maxBytes, 37);
@@ -839,4 +866,155 @@ test('policy saves rerender cleared previews on refresh failure and respect redu
   };
   await context.savePolicy(modeChange);
   assert.deepEqual(scrolled, ['smooth', 'auto']);
+});
+
+function panelElement(attributes = {}) {
+  return {
+    attributes, dataset: {}, listeners: {}, children: [], textContent: '',
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, listener) { this.listeners[name] = listener; },
+    append(node) { this.children.push(node); },
+    replaceChildren() { this.children = []; },
+    insertRow() { const row = panelElement(); this.append(row); return row; },
+    insertCell() { const cell = panelElement(); this.append(cell); return cell; },
+  };
+}
+
+async function languagePanel(navigator, storage) {
+  const source = await readFile(new URL('../ui/src/main.ts', import.meta.url), 'utf8');
+  const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const { code } = await transform([
+    part('function utf8Bytes(', 'function providerInput('),
+    part('const connectionReasons', 'function renderDashboard('),
+    part('function matchesFilter(', 'function showResults('),
+    part('function initLanguage(', "get('toggle-provider-advanced')?.addEventListener"),
+    'initLanguage();',
+  ].join('\n'), { loader: 'ts' });
+  const template = await readFile(new URL('../ui/template.html', import.meta.url), 'utf8');
+  const staticElements = [...template.matchAll(/<\w+\b([^>]*)>/g)].map(([, attributes]) =>
+    panelElement(Object.fromEntries([...attributes.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]))));
+  const nodes = Object.fromEntries(staticElements.filter(node => node.attributes.id).map(node => [node.attributes.id, node]));
+  const providerDraft = staticElements.find(node => node.attributes.name === 'apiKey');
+  const locale = staticElements.find(node => node.attributes.name === 'locale');
+  const allElements = () => {
+    const descendants = element => [element, ...element.children.flatMap(descendants)];
+    return staticElements.flatMap(descendants);
+  };
+  const context = {
+    TextEncoder, preview: undefined, drafts: new Map(), filter: { value: 'all' },
+    data: { conversations: [], ls: { connected: false } },
+    switches: { querySelector: selector => selector === '[name="locale"]' ? locale : { valueAsNumber: 80 } },
+    rows: nodes.rows, get: id => nodes[id], updateControls() {},
+    document: { documentElement: {}, querySelectorAll: allElements, createElement: () => panelElement() },
+    window: { setInterval: () => 1 }, app: { getHostCapabilities: () => ({}) }, connectionTimer: undefined,
+  };
+  panelI18n(context, navigator, storage);
+  runInNewContext(code, context);
+  const copy = key => staticElements.find(node => node.getAttribute('data-i18n') === key).textContent;
+  return { context, nodes, providerDraft, locale, copy };
+}
+
+test('a non-Chinese navigator.language renders the UI in English by default', async () => {
+  const { context, nodes, copy } = await languagePanel({ language: 'en-US' });
+  assert.equal(context.document.documentElement.lang, 'en');
+  assert.equal(nodes['tab-policy'].textContent, 'Policy & Switches');
+  assert.equal(copy('historyTab'), 'History Cleanup');
+  assert.equal(copy('connectionLoading'), 'Connecting…');
+  assert.equal(nodes['ui-language-label'].textContent, '中文');
+  assert.equal(nodes['preview-type-tag'].textContent, '🎨 Design｜');
+});
+
+test('a Chinese navigator.language renders the UI in Simplified Chinese by default', async () => {
+  const blocked = { getItem() { throw new Error('storage blocked'); }, setItem() { throw new Error('storage blocked'); } };
+  const { context, nodes, copy } = await languagePanel({ language: 'zh-CN' }, blocked);
+  assert.equal(context.document.documentElement.lang, 'zh-CN');
+  assert.equal(nodes['tab-policy'].textContent, '策略与开关');
+  assert.equal(copy('historyTab'), '整理历史会话');
+  assert.equal(copy('connectionLoading'), '正在连接');
+  assert.equal(nodes['ui-language-label'].textContent, 'EN');
+  assert.equal(nodes['preview-type-tag'].textContent, '🎨 设计｜');
+  nodes['ui-language'].listeners.click();
+  assert.equal(copy('historyTab'), 'History Cleanup');
+  assert.equal(context.document.documentElement.lang, 'en');
+});
+
+test('switching UI language preserves unsaved provider settings, title locale, and selected history drafts', async () => {
+  const stored = new Map();
+  const storage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) };
+  const { context, nodes, providerDraft, locale, copy } = await languagePanel(
+    { languages: ['en-US', 'zh-CN'], language: 'zh-CN' }, storage,
+  );
+  assert.equal(copy('historyTab'), 'History Cleanup');
+  providerDraft.value = 'unsaved-key';
+  locale.value = 'en';
+  const row = { conversationId: 'a', title: 'chat A', suggestedTitle: 'proposed title', source: 'llm' };
+  context.preview = [row];
+  context.renderRows();
+  const [selection, names] = nodes.rows.children[0].children;
+  const [check] = selection.children;
+  const [, input] = names.children;
+  input.value = 'my edited title';
+  input.listeners.input();
+  check.checked = true;
+  check.listeners.change();
+  context.document.activeElement = input;
+  input.selectionStart = 5;
+  nodes['tab-history'].setAttribute('aria-selected', 'true');
+  const before = context.drafts.get('a');
+
+  nodes['ui-language'].listeners.click();
+
+  assert.equal(stored.get('agy-session-title.ui-lang'), 'zh');
+  assert.equal(nodes['ui-language'].getAttribute('aria-label'), '切换为英文界面');
+  assert.equal(copy('historyTab'), '整理历史会话');
+  assert.equal(names.children[1], input);
+  assert.equal(selection.children[0], check);
+  assert.equal(input.getAttribute('placeholder'), '输入完整的规范标题');
+  assert.equal(input.getAttribute('aria-label'), '拟改新名，chat A');
+  assert.equal(context.document.activeElement, input);
+  assert.equal(input.selectionStart, 5);
+  assert.equal(input.value, 'my edited title');
+  assert.equal(check.checked, true);
+  assert.deepEqual({ ...context.drafts.get('a') }, { title: 'my edited title', selected: true });
+  assert.equal(context.drafts.get('a'), before);
+  assert.equal(providerDraft.value, 'unsaved-key');
+  assert.equal(locale.value, 'en');
+  assert.equal(nodes['preview-type-tag'].textContent, '🎨 Design｜');
+  assert.equal(nodes['tab-history'].getAttribute('aria-selected'), 'true');
+  const reopened = await languagePanel({ language: 'en-US' }, storage);
+  assert.equal(reopened.copy('historyTab'), '整理历史会话');
+  nodes['ui-language'].listeners.click();
+  assert.equal(input.getAttribute('placeholder'), 'Enter a complete structured title');
+  assert.equal(copy('historyTab'), 'History Cleanup');
+});
+
+test('switching language repaints each structured connection and local index diagnosis in place', async () => {
+  const { context, nodes } = await languagePanel({ language: 'en-US' });
+  for (const [code, status, enReason, zhReason, enIndex, zhIndex] of [
+    ['LS_ENV_MISSING', 'missing', /does not have write credentials/, /尚未取得写入凭据/, /index is missing/, /找不到本地会话索引/],
+    ['LS_BRIDGE_EXPIRED', 'permission_denied', /write connection has expired/, /桥接已过期/, /does not have permission/, /没有权限/],
+    ['LS_AUTH_FAILED', 'incompatible', /rejected the write credentials/, /拒绝了当前/, /incompatible format/, /格式不兼容/],
+    ['LS_AUTH_REJECTED', 'incompatible', /rejected the write credentials/, /拒绝了当前/, /incompatible format/, /格式不兼容/],
+    ['LS_UNREACHABLE', 'unreadable', /Could not reach/, /无法连接/, /Could not read/, /无法读取/],
+  ]) {
+    context.data.ls = { connected: false, code, indexStatus: status, message: 'wrong language', indexError: 'wrong language' };
+    context.renderConnection();
+    context.renderRows();
+    const cell = nodes.rows.children[0].children[0];
+    assert.equal(nodes.connection.textContent, 'Preview only');
+    assert.match(nodes['connection-reason'].textContent, enReason);
+    assert.match(nodes['connection-repair'].textContent, /then click Recheck/);
+    assert.match(nodes['index-diagnosis'].textContent, enIndex);
+    assert.equal(cell.textContent, nodes['index-diagnosis'].textContent);
+
+    nodes['ui-language'].listeners.click();
+    assert.equal(nodes.connection.textContent, '仅预览');
+    assert.match(nodes['connection-reason'].textContent, zhReason);
+    assert.match(nodes['connection-repair'].textContent, /随后重新检测/);
+    assert.match(nodes['index-diagnosis'].textContent, zhIndex);
+    assert.equal(nodes.rows.children[0].children[0], cell);
+    assert.equal(cell.textContent, nodes['index-diagnosis'].textContent);
+    nodes['ui-language'].listeners.click();
+  }
 });

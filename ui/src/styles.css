@@ -96,6 +96,9 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
+/* Paint the shell after the parser reaches the synchronous localization script.
+   The English fallback still displays when scripting is unavailable. */
+body:not(:has(> #panel-parsed)) > main { visibility: hidden; }
 main { margin-inline: auto; max-width: 960px; padding: 24px; }
 h1, h2, p { margin: 0; }
 h1 { font-size: 20px; line-height: 1.2; font-weight: 650; }
@@ -116,6 +119,7 @@ small { font-size: 12px; }
 .app-header, .section-top { justify-content: space-between; }
 .brand { display: flex; align-items: center; gap: 8px; }
 .brand-mark { flex: none; display: block; }
+.language-toggle { min-inline-size: 44px; min-block-size: 32px; padding: 4px 8px; font-size: 12px; }
 .switch-label { min-block-size: 32px; padding-inline: 8px; border-inline-start: 1px solid var(--line); }
 .connection-banner {
   margin-top: 16px;

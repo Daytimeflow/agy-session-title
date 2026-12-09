@@ -57,11 +57,9 @@ done
 chmod +x bin/*.sh bin/agy-title-cli.mjs
 
 copy_plugin_files() {
-  local target=$1 kind=$2 doc
-  local files=(dist plugin.json hooks.json mcp_config.json bin rules skills LICENSE README.md)
-  for doc in README.en.md CHANGELOG.md; do
-    [[ ! -f $doc ]] || files+=("$doc")
-  done
+  local target=$1 kind=$2
+  local files=(dist plugin.json hooks.json mcp_config.json bin rules skills LICENSE README.md README.zh-CN.md)
+  [[ ! -f CHANGELOG.md ]] || files+=(CHANGELOG.md)
   cp -R -- "${files[@]}" "$target/"
   mkdir -- "$target/assets" "$target/scripts"
   cp -- assets/logo.svg assets/hero-promo-zh.png assets/hero-promo.png "$target/assets/"
@@ -106,4 +104,4 @@ fi
 
 printf 'Verify with: %q %q --help\n' "$node_binary" "$destination/bin/agy-title-cli.mjs"
 echo 'Open Session Title in Antigravity, or ask the assistant to call open_session_title_panel.'
-echo 'If title writes are disconnected, send a message in the active session to trigger the bridge or use “一键连接写入”.'
+echo 'If title writes are disconnected, send a message in the active session to trigger the bridge or click “Connect to edit titles” in the panel.'
