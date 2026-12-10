@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './entry.mjs';
@@ -31,18 +32,21 @@ function result(value, isError = false) {
   };
 }
 
-export function createMcpServer({ store, adapter, env = process.env, htmlUrl = new URL('./app.html', import.meta.url) }) {
+export function createMcpServer({ store, adapter, env = process.env, dir = dataDirectory(env), htmlUrl = new URL('./app.html', import.meta.url) }) {
   const server = new McpServer({ name: 'agy-session-title', version: packageInfo.version });
   const service = createTitleService({ store, adapter, env });
   const both = ['model', 'app'];
   const appOnly = ['app'];
+
+  const cli = fileURLToPath(new URL('../bin/agy-title-cli.mjs', import.meta.url));
+  const repairCommand = cacheBridgeCommand(cli, resolve(dir));
 
   async function connectionStatus() {
     try {
       await adapter.listConversations(1);
       return { connected: true };
     } catch (error) {
-      return { connected: false, ...errorDetails(error) };
+      return { connected: false, ...errorDetails(error), ...(isBridgeIssue(error.code) && { repairCommand }) };
     }
   }
 
@@ -63,8 +67,7 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
       let message = 'Session Title is available in Antigravity App. In a text client, use get_title_status or the plugin CLI.';
       const ls = await connectionStatus();
       if (isBridgeIssue(ls.code)) {
-        const cli = fileURLToPath(new URL('../bin/agy-title-cli.mjs', import.meta.url));
-        message += ` ${ls.code}: if run_command is available, run ${cacheBridgeCommand(cli)} in the current Antigravity session. The panel rechecks automatically.`;
+        message += ` ${ls.code}: if run_command is available, run ${ls.repairCommand} in the current Antigravity session. The panel rechecks automatically.`;
       }
       return { opened: true, message };
     }, {
@@ -77,7 +80,11 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
     both, service.getTitleStatus);
   tool('set_session_title', 'Set title', 'Set a structured title for a top-level conversation. Automatic requests follow zero-config policies and require a real user turn. Use force only for explicit manual requests. A locked title stays protected.',
     setTitleSchema, both, service.setSessionTitle);
-  tool('app_get_dashboard', 'Session dashboard', 'Read policies, recent conversations and the last batch.', {}, appOnly, service.dashboard);
+  tool('app_get_dashboard', 'Session dashboard', 'Read policies, recent conversations and the last batch.', {}, appOnly, async args => {
+    const dashboard = await service.dashboard(args);
+    if (isBridgeIssue(dashboard.ls.code)) dashboard.ls.repairCommand = repairCommand;
+    return dashboard;
+  });
   tool('app_get_connection_status', 'Check write connection', 'Check the Antigravity write connection without reading history.', {}, appOnly, connectionStatus);
   tool('app_refresh_models', 'Refresh local models', 'Probe the local Antigravity CLI model list.', {}, appOnly, service.refreshModels);
   tool('app_update_settings', 'Save settings', 'Update title policies and background model configuration.',
@@ -105,10 +112,12 @@ export function createMcpServer({ store, adapter, env = process.env, htmlUrl = n
   return server;
 }
 
-if (isMain(import.meta.url)) {
+export async function runServer() {
   const { values } = parseArgs({ options: { 'data-dir': { type: 'string' } } });
   const dir = values['data-dir'] ?? dataDirectory();
   const store = createStore(dir);
   const adapter = createAgyAdapter({ store, localRoot: localDataRoot(process.env, dir) });
-  await createMcpServer({ store, adapter }).connect(new StdioServerTransport());
+  await createMcpServer({ store, adapter, dir }).connect(new StdioServerTransport());
 }
+
+if (isMain(import.meta.url)) await runServer();

@@ -18,7 +18,7 @@ const routes = [
 ];
 const bridgeAgeMs = 7 * 24 * 60 * 60_000;
 const bridgeIssues = {
-  LS_ENV_MISSING: 'Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.',
+  LS_ENV_MISSING: 'Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run node bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.',
   LS_BRIDGE_EXPIRED: 'The cached language-server bridge has expired. Refresh it from the active Antigravity session.',
   LS_AUTH_FAILED: 'The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.',
   LS_UNREACHABLE: 'The Antigravity language server could not be reached. Recheck the endpoint and session.',
@@ -60,7 +60,7 @@ function normalizeConversation(raw, fallbackId) {
 }
 
 export function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
-  const cli = dir?.split(/[\\/]/).includes('antigravity-cli');
+  const cli = dir?.split(/[\\/]/).some(part => (process.platform === 'win32' ? part.toLowerCase() : part) === 'antigravity-cli');
   if (env.AGY_SESSION_TITLE_LOCAL_ROOT) return env.AGY_SESSION_TITLE_LOCAL_ROOT;
   if (env.ANTIGRAVITY_APP_DATA_DIR && isAbsolute(env.ANTIGRAVITY_APP_DATA_DIR)) return env.ANTIGRAVITY_APP_DATA_DIR;
   return join(homedir(), '.gemini', cli ? 'antigravity-cli' : 'antigravity');
@@ -73,7 +73,8 @@ export function normalizeMessageWhitespace(text = '') {
 const humanSources = new Set(['USER', 'USER_EXPLICIT']);
 export async function readUserMessages(transcriptPath, { firstOnly = false, keepOriginal = false, signal } = {}) {
   if (!transcriptPath) return { messages: [], turns: 0 };
-  const path = transcriptPath.startsWith('~/') ? join(homedir(), transcriptPath.slice(2)) : transcriptPath;
+  const usesHome = transcriptPath.startsWith('~/') || (process.platform === 'win32' && transcriptPath.startsWith('~\\'));
+  const path = usesHome ? join(homedir(), transcriptPath.slice(2)) : transcriptPath;
   if (!isAbsolute(path)) return { messages: [], turns: 0 };
 
   const messages = [];
@@ -142,7 +143,7 @@ const failedIndex = indexStatus => ({ rows: [], indexStatus, indexError: indexFa
 async function sqliteRows(dbPath, limit) {
   try {
     if (!(await stat(dbPath)).isFile()) return failedIndex('unreadable');
-    await access(dbPath, constants.R_OK);
+    if (process.platform !== 'win32') await access(dbPath, constants.R_OK);
   } catch (error) {
     if (['ENOENT', 'ENOTDIR'].includes(error.code)) return failedIndex('missing');
     if (['EACCES', 'EPERM'].includes(error.code)) return failedIndex('permission_denied');
@@ -173,7 +174,7 @@ async function sqliteRows(dbPath, limit) {
     }
     const readSqlite = async sql => {
       const { stdout } = await run('sqlite3', ['-readonly', '-json', dbPath, sql],
-        { timeout: 1200, maxBuffer: 1024 ** 2 });
+        { timeout: 1200, maxBuffer: 1024 ** 2, windowsHide: true });
       return JSON.parse(stdout || '[]');
     };
     return { rows: await readSqlite(selectRows(await readSqlite(tableInfo), limit)), indexStatus: 'ok' };

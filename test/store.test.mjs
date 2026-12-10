@@ -42,7 +42,8 @@ test('settings default values, concurrent writes, validation, and private secret
   for (const value of [result, store.settingsView(), readFileSync(join(dir, 'settings.json'), 'utf8')]) {
     assert.ok(!JSON.stringify(value).includes('unit-test-key'));
   }
-  assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
+  if (process.platform === 'win32') assert.equal(statSync(join(dir, 'secrets.json')).isFile(), true);
+  else assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
   assert.equal(JSON.parse(readFileSync(join(dir, 'secrets.json'))).endpoint, 'https://example.com/v1');
   writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ origin: 'https://example.com', apiKey: legacyFixture }));
   assert.equal(store.getApiKey({ ...provider, baseUrl: 'https://example.com/' }), 'legacy');
@@ -78,7 +79,8 @@ test('API formats scope saved credentials to normalized service endpoints and ke
     assert.equal(store.getApiKey({ ...provider, apiKeyEnv: 'CLOUD_KEY' }), 'env-only-secret');
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'secrets.json'), 'utf8')),
       { apiKey: expectedSaved, endpoint: baseUrl, origin: 'https://example.com' });
-    assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
+    if (process.platform === 'win32') assert.equal(statSync(join(dir, 'secrets.json')).isFile(), true);
+  else assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600);
   }
   for (const prefix of ['/v1', '/v1beta', '/api/paas/v4', '/api/v3', '/anthropic']) {
     assert.equal(endpointScope('https://example.com' + prefix + '/responses//').path, prefix);
@@ -159,7 +161,8 @@ test('first-title cooldown is atomic, expires independently and never changes ti
   assert.equal(await store.claimFirstTitleAttempt('session-a'), true);
   assert.equal(await store.claimFirstTitleAttempt('session-b'), false);
   assert.equal(existsSync(join(dir, 'state.json')), false);
-  assert.equal(statSync(join(dir, 'first-title-attempts.json')).mode & 0o777, 0o600);
+  if (process.platform === 'win32') assert.equal(statSync(join(dir, 'first-title-attempts.json')).isFile(), true);
+  else assert.equal(statSync(join(dir, 'first-title-attempts.json')).mode & 0o777, 0o600);
 });
 
 test('tracking starts at the earliest valid non-historical record when upgrading state', t => {

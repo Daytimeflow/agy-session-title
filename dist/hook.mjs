@@ -13,13 +13,14 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+var comparable = (path) => process.platform === "win32" ? path.toLowerCase() : path;
 function isMain(moduleUrl, entry = process.argv[1]) {
   if (!entry) return false;
   const modulePath = fileURLToPath(moduleUrl);
   try {
-    return realpathSync(modulePath) === realpathSync(entry);
+    return comparable(realpathSync(modulePath)) === comparable(realpathSync(entry));
   } catch {
-    return resolve(modulePath) === resolve(entry);
+    return comparable(resolve(modulePath)) === comparable(resolve(entry));
   }
 }
 
@@ -76,7 +77,6 @@ function isAbortedStop(event) {
 
 // src/core/store.mjs
 import {
-  chmodSync,
   closeSync,
   existsSync,
   linkSync,
@@ -19876,8 +19876,8 @@ function readJson(path, fallback, privateFile = false) {
   try {
     if (privateFile) {
       const info = lstatSync(path);
-      if (!info.isFile() || (info.mode & 511) !== 384) {
-        throw new PluginError("PRIVATE_FILE_PERMISSIONS", "Set the plugin credential file mode to 0600 and use a regular file.");
+      if (!info.isFile() || process.platform !== "win32" && (info.mode & 511) !== 384) {
+        throw new PluginError("PRIVATE_FILE_PERMISSIONS", "Use a regular file for plugin credentials and set its permissions to 0600 on macOS/Linux.");
       }
     }
     return JSON.parse(readFileSync(path, "utf8"));
@@ -19887,11 +19887,20 @@ function readJson(path, fallback, privateFile = false) {
     throw new PluginError("DATA_READ_FAILED", "Unable to read plugin data. Check file permissions and JSON syntax.");
   }
 }
+var renameWait = new Int32Array(new SharedArrayBuffer(4));
 function writeJson(path, value) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384, flag: "wx" });
-    renameSync(temporary, path);
+    for (const backoff of [0, 5, 10, 20, 40]) {
+      if (backoff) Atomics.wait(renameWait, 0, 0, backoff);
+      try {
+        renameSync(temporary, path);
+        return;
+      } catch (error62) {
+        if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error62.code) || backoff === 40) throw error62;
+      }
+    }
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -19904,8 +19913,8 @@ function removeAbandonedLock(path) {
     } catch (error62) {
       if (error62.code !== "ENOENT") throw error62;
     }
-    const stat2 = lstatSync(path);
-    if (Date.now() - stat2.mtimeMs < 2e3) return;
+    const stat2 = lstatSync(path, { bigint: true });
+    if (Date.now() - Number(stat2.mtimeMs) < 2e3) return;
     const pid = Number(readFileSync(path, "utf8"));
     if (!Number.isSafeInteger(pid) || pid < 1) return;
     try {
@@ -19916,7 +19925,8 @@ function removeAbandonedLock(path) {
     }
     const fd = openSync(cleanup, "wx", 384);
     try {
-      if (lstatSync(path).ino === stat2.ino) unlinkSync(path);
+      const current = lstatSync(path, { bigint: true });
+      if (current.ino === stat2.ino && current.dev === stat2.dev && current.mtimeNs === stat2.mtimeNs && current.birthtimeNs === stat2.birthtimeNs) unlinkSync(path);
     } finally {
       closeSync(fd);
       unlinkSync(cleanup);
@@ -20002,7 +20012,6 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
           }
           const { origin, endpoint } = endpointScope(provider.baseUrl);
           writeJson(secretPath, { apiKey, origin, endpoint });
-          chmodSync(secretPath, 384);
         } else if (existsSync(secretPath)) {
           unlinkSync(secretPath);
         }
@@ -20128,10 +20137,17 @@ import { resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/bridge-command.mjs
-var quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-function cacheBridgeCommand(cliPath, dataDir) {
-  const command = `node ${quote(cliPath)} --cache-ls`;
-  return dataDir === void 0 ? command : `${command} --data-dir ${quote(dataDir)}`;
+var quotePosix = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+var quoteWindows = (value) => '"' + value.replace(/\\+$/, (tail) => tail + tail) + '"';
+function cacheBridgeCommand(cliPath, dataDir, platform = process.platform) {
+  const args = [cliPath, "--cache-ls", ...dataDir === void 0 ? [] : ["--data-dir", dataDir]];
+  const windows = platform === "win32";
+  if (windows && args.some((value) => /[%!"\r\n]/.test(value))) {
+    const encoded = Buffer.from(JSON.stringify(args)).toString("base64");
+    return `node -e "const a=JSON.parse(Buffer.from('${encoded}','base64'));process.argv.splice(1,0,...a);import(require('node:url').pathToFileURL(a[0]).href)"`;
+  }
+  const quote = windows ? quoteWindows : quotePosix;
+  return `node ${quote(cliPath)} --cache-ls${dataDir === void 0 ? "" : " --data-dir " + quote(dataDir)}`;
 }
 
 // src/core/agy-adapter.mjs
@@ -20149,7 +20165,7 @@ var routes = [
 ];
 var bridgeAgeMs = 7 * 24 * 60 * 6e4;
 var bridgeIssues = {
-  LS_ENV_MISSING: "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.",
+  LS_ENV_MISSING: "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run node bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.",
   LS_BRIDGE_EXPIRED: "The cached language-server bridge has expired. Refresh it from the active Antigravity session.",
   LS_AUTH_FAILED: "The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.",
   LS_UNREACHABLE: "The Antigravity language server could not be reached. Recheck the endpoint and session."
@@ -20186,7 +20202,7 @@ function normalizeConversation(raw, fallbackId) {
   };
 }
 function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
-  const cli = dir?.split(/[\\/]/).includes("antigravity-cli");
+  const cli = dir?.split(/[\\/]/).some((part) => (process.platform === "win32" ? part.toLowerCase() : part) === "antigravity-cli");
   if (env.AGY_SESSION_TITLE_LOCAL_ROOT) return env.AGY_SESSION_TITLE_LOCAL_ROOT;
   if (env.ANTIGRAVITY_APP_DATA_DIR && isAbsolute(env.ANTIGRAVITY_APP_DATA_DIR)) return env.ANTIGRAVITY_APP_DATA_DIR;
   return join2(homedir(), ".gemini", cli ? "antigravity-cli" : "antigravity");
@@ -20212,7 +20228,7 @@ var failedIndex = (indexStatus) => ({ rows: [], indexStatus, indexError: indexFa
 async function sqliteRows(dbPath, limit) {
   try {
     if (!(await stat(dbPath)).isFile()) return failedIndex("unreadable");
-    await access(dbPath, constants.R_OK);
+    if (process.platform !== "win32") await access(dbPath, constants.R_OK);
   } catch (error62) {
     if (["ENOENT", "ENOTDIR"].includes(error62.code)) return failedIndex("missing");
     if (["EACCES", "EPERM"].includes(error62.code)) return failedIndex("permission_denied");
@@ -20247,7 +20263,7 @@ async function sqliteRows(dbPath, limit) {
       const { stdout } = await run(
         "sqlite3",
         ["-readonly", "-json", dbPath, sql],
-        { timeout: 1200, maxBuffer: 1024 ** 2 }
+        { timeout: 1200, maxBuffer: 1024 ** 2, windowsHide: true }
       );
       return JSON.parse(stdout || "[]");
     };
@@ -20510,6 +20526,7 @@ function readStopInput(input2) {
 function launch(entry, args = [], input2) {
   const child = spawn(process.execPath, [fileURLToPath3(new URL(entry, import.meta.url)), ...args], {
     detached: true,
+    windowsHide: true,
     stdio: [input2 ? "pipe" : "ignore", "ignore", "ignore"],
     env: { ...process.env, AGY_SESSION_TITLE_HOOK: "1" }
   });
@@ -20576,17 +20593,21 @@ async function onPre(store, dir, hasHostBridge) {
   }
   return bridge?.response;
 }
-if (isMain(import.meta.url)) {
+async function runHook(pre = process.argv[2] === "--pre") {
   let result;
   try {
     const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
     if (AGY_SESSION_TITLE_HOOK !== "1" && dir) {
       const store = createStore(dir);
       const hasHostBridge = Boolean(ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN);
-      if (process.argv[2] === "--pre") result = await onPre(store, dir, hasHostBridge);
+      if (pre) result = await onPre(store, dir, hasHostBridge);
       else await onStop(store, hasHostBridge);
     }
   } catch {
   }
-  process.stdout.write(JSON.stringify(result ?? {}) + "\n");
+  return result;
 }
+if (isMain(import.meta.url)) process.stdout.write(JSON.stringify(await runHook() ?? {}) + "\n");
+export {
+  runHook
+};

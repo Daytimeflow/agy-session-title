@@ -17,7 +17,7 @@ for (const bundle of ['app.html', 'cli.mjs', 'hook.mjs', 'server.mjs', 'worker.m
 const files = [
   'dist', 'plugin.json', 'hooks.json', 'mcp_config.json', 'bin', 'assets/logo.svg',
   'assets/hero-promo-zh.png', 'assets/hero-promo.png', 'rules', 'skills',
-  'scripts/install.sh', 'scripts/uninstall.sh', 'LICENSE', 'README.md', 'README.zh-CN.md',
+  'scripts/install.sh', 'scripts/uninstall.sh', 'scripts/install.ps1', 'scripts/uninstall.ps1', 'LICENSE', 'README.md', 'README.zh-CN.md',
   ...['CHANGELOG.md'].filter(path => existsSync(join(root, path))),
 ];
 const release = join(root, 'release');
@@ -45,20 +45,27 @@ try {
 
   const entries = readdirSync(content).sort();
   const prefix = `${name}-v${version}`;
-  const tarVersion = execFileSync('tar', ['--version'], { encoding: 'utf8' });
+  const windows = process.platform === 'win32';
+  const tar = windows ? 'tar.exe' : 'tar';
+  let tarVersion;
+  try { tarVersion = execFileSync(tar, ['--version'], { encoding: 'utf8', windowsHide: true }); }
+  catch (error) {
+    if (error.code !== 'ENOENT' || !windows) throw error;
+    throw new Error('Windows packaging requires tar.exe (BSD tar), included in current Windows 10/11 releases.');
+  }
   const tarOwnerArgs = tarVersion.includes('bsdtar')
     ? ['--no-xattrs', '--no-mac-metadata', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'wheel']
     : tarVersion.includes('GNU tar') ? ['--no-xattrs', '--owner=root:0', '--group=wheel:0'] : undefined;
   if (!tarOwnerArgs) throw new Error('Packaging requires BSD tar or GNU tar to normalize archive ownership.');
   const archives = [
-    ['zip', ['-q', '-X', '-r'], `${prefix}.zip`],
-    ['tar', [...tarOwnerArgs, '-czf'], `${prefix}.tar.gz`],
+    windows ? [tar, ['--format', 'zip', '-cf'], `${prefix}.zip`] : ['zip', ['-q', '-X', '-r'], `${prefix}.zip`],
+    [tar, [...tarOwnerArgs, '-czf'], `${prefix}.tar.gz`],
   ];
   const results = [];
   for (const [command, args, filename] of archives) {
     const output = join(stage, filename);
     execFileSync(command, [...args, output, ...entries], {
-      cwd: content, env: { ...process.env, COPYFILE_DISABLE: '1' }, stdio: 'inherit',
+      cwd: content, env: { ...process.env, COPYFILE_DISABLE: '1' }, stdio: 'inherit', windowsHide: true,
     });
     const digest = createHash('sha256').update(readFileSync(output)).digest('hex');
     writeFileSync(output + '.sha256', `${digest}  ${filename}\n`);

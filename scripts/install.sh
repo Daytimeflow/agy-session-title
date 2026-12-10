@@ -63,7 +63,7 @@ copy_plugin_files() {
   cp -R -- "${files[@]}" "$target/"
   mkdir -- "$target/assets" "$target/scripts"
   cp -- assets/logo.svg assets/hero-promo-zh.png assets/hero-promo.png "$target/assets/"
-  cp -- scripts/install.sh scripts/uninstall.sh "$target/scripts/"
+  cp -- scripts/install.sh scripts/uninstall.sh scripts/install.ps1 scripts/uninstall.ps1 "$target/scripts/"
   printf '%s\n' "$kind" > "$target/.agy-session-title-install-copy"
 }
 

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
+import { mockCli, nodePath, windows } from './platform-fixtures.mjs';
 import { discoverProviderCatalog, fetchProviderModels, PROVIDER_PRESETS, readDshCatalog, resolveAgyCliModel, testProvider } from '../src/core/provider.mjs';
 import { API_PROVIDER_KINDS, createStore, DEFAULT_SETTINGS } from '../src/core/store.mjs';
 
@@ -26,8 +27,9 @@ test('catalog merges presets and opt-in discovery and reads DSH identifiers safe
   const catalogFixture = ['secret', 'never', 'exposed'].join('-');
   await writeFile(join(dir, '.dsh/profiles/headless/cordis.patch.yml'), `- id: provider-plugin\n  config:\n    providers:\n      local-provider:\n        apiKey: ${catalogFixture}\n        models:\n          alpha-model:\n            name: Alpha\n            limits:\n              nested-secret-field: ignored\n          beta-model:\n            name: Beta\n      sequence-provider:\n        models:\n        - id: org/sequence-model\n          name: Example\n- id: agent-default-model\n  config:\n    provider: local-provider\n    model: alpha-model\n    other: !!js/function 'throw new Error()'\n`);
   await writeFile(join(dir, '.dsh/cordis.patch.yml'), '- id: agent-default-model\n  config:\n    provider: other\n    model: old\n');
-  await writeFile(join(dir, 'agy'), '#!/bin/sh\nprintf "probe\\n" >> "$PROBE_LOG"\nprintf "custom-model\\tFriendly Model\\ncustom-model\\tDuplicate\\ninvalid row\\n"\n', { mode: 0o755 });
-  const env = { PATH: dir, HOME: dir, PROBE_LOG: join(dir, 'probe.log') };
+  await mockCli(dir, 'agy', String.raw`appendFileSync(process.env.PROBE_LOG, 'probe\n');
+    console.log('custom-model\tFriendly Model\ncustom-model\tDuplicate\ninvalid row');`);
+  const env = { PATH: [dir, nodePath].join(delimiter), HOME: dir, PROBE_LOG: join(dir, 'probe.log') };
   const fallback = await discoverProviderCatalog({ env });
   assert.deepEqual(fallback.providers['agy-cli'].models, PROVIDER_PRESETS.agyModels);
   assert.deepEqual(fallback.providers['agy-cli'].models.map(item => item.id), ['', 'flash_lite', 'flash', 'pro']);
@@ -56,7 +58,7 @@ test('Codex catalogs expose only a safe configured root model without writing th
   const config = join(dir, '.codex/config.toml');
   const catalog = async () => (await discoverProviderCatalog({ env: { HOME: dir, PATH: dir } })).providers['codex-cli'].models.map(item => item.id);
   const contents = '# local choice\nmodel = "custom/fast-model" # comment\n[model_providers.test]\napi_key = "private"\nmodel = "nested"\n';
-  await writeFile(config, contents, { mode: 0o400 });
+  await writeFile(config, contents, { mode: windows ? 0o600 : 0o400 });
   assert.deepEqual(await catalog(), ['', 'custom/fast-model', 'gpt-5.4-mini', 'gpt-5.4', 'o4-mini']);
   assert.equal(await readFile(config, 'utf8'), contents);
   await rm(config);
@@ -68,8 +70,13 @@ test('DSH patch uses defaults or selected provider and is removed on success and
   const dir = await dirFor(t);
   await mkdir(join(dir, 'dsh-home/profiles/headless'), { recursive: true });
   await writeFile(join(dir, 'dsh-home/profiles/headless/cordis.patch.yml'), '- id: agent-default-model\n  config:\n    provider: configured\n    model: default-model\n');
-  await writeFile(join(dir, 'dsh'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\nif [ "$3" = "--patch" ]; then cp "$4" "$PATCH_COPY"; fi\nif [ "$FAIL_CLI" = "1" ]; then exit 1; fi\ncat > "$PROMPT_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
-  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, DSH_HOME: join(dir, 'dsh-home'), ARGS_FILE: join(dir, 'args'),
+  await mockCli(dir, 'dsh', String.raw`const args = process.argv.slice(2);
+    writeFileSync(process.env.ARGS_FILE, args.join('\n') + '\n');
+    if (args[2] === '--patch') copyFileSync(args[3], process.env.PATCH_COPY);
+    if (process.env.FAIL_CLI === '1') process.exit(1);
+    writeFileSync(process.env.PROMPT_FILE, readFileSync(0));
+    console.log('fix|登录缓存超时');`);
+  setEnv(t, { PATH: `${dir}${delimiter}${process.env.PATH}`, DSH_HOME: join(dir, 'dsh-home'), ARGS_FILE: join(dir, 'args'),
     PATCH_COPY: join(dir, 'patch-copy'), PROMPT_FILE: join(dir, 'prompt'), FAIL_CLI: '0' });
   for (const [provider, expected] of [
     [{ kind: 'dsh-cli', effort: 'off' }, { provider: 'configured', model: 'default-model', reasoningEffort: 'off' }],
@@ -108,8 +115,9 @@ test('AGY families resolve effort with family ceilings and preserve custom and o
     ['flash_lite', 'high', 'flash_lite'], ['', '', ''],
   ]) assert.equal(resolveAgyCliModel(value, effort), expected);
   const dir = await dirFor(t);
-  await writeFile(join(dir, 'agy'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
-  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args') });
+  await mockCli(dir, 'agy', String.raw`writeFileSync(process.env.ARGS_FILE, process.argv.slice(2).join('\n') + '\n');
+    console.log('fix|登录缓存超时');`);
+  setEnv(t, { PATH: `${dir}${delimiter}${process.env.PATH}`, ARGS_FILE: join(dir, 'args') });
   assert.equal((await runTest(dir, { kind: 'agy-cli', model: 'gemini-4-carbon', effort: 'xhigh' })).ok, true);
   const args = (await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n');
   assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'gemini-4-carbon-high']);
@@ -117,8 +125,10 @@ test('AGY families resolve effort with family ceilings and preserve custom and o
 
 test('Codex passes model and effort as arguments and the prompt only on stdin', async t => {
   const dir = await dirFor(t);
-  await writeFile(join(dir, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\ncat > "$PROMPT_FILE"\nprintf "fix|登录缓存超时\\n"\n', { mode: 0o755 });
-  setEnv(t, { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), PROMPT_FILE: join(dir, 'prompt') });
+  await mockCli(dir, 'codex', String.raw`writeFileSync(process.env.ARGS_FILE, process.argv.slice(2).join('\n') + '\n');
+    writeFileSync(process.env.PROMPT_FILE, readFileSync(0));
+    console.log('fix|登录缓存超时');`);
+  setEnv(t, { PATH: `${dir}${delimiter}${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), PROMPT_FILE: join(dir, 'prompt') });
   assert.equal((await runTest(dir, { kind: 'codex-cli', model: 'gpt-6-luna', effort: 'high' })).ok, true);
   const args = (await readFile(process.env.ARGS_FILE, 'utf8')).trim().split('\n');
   assert.deepEqual(args.slice(args.indexOf('-m'), args.indexOf('-m') + 4), ['-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="high"']);

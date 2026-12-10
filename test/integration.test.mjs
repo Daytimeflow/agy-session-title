@@ -3,12 +3,13 @@ import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { access, chmod, copyFile, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { execHost, minimalEnv, mockCli, nodePath, spawnHost, windows } from './platform-fixtures.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createAgyAdapter, readUserMessages } from '../src/core/agy-adapter.mjs';
@@ -17,6 +18,15 @@ import { createTitleService } from '../src/core/title-service.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const execute = promisify(execFile);
+const manifest = JSON.parse(await readFile(join(root, 'mcp_config.json'), 'utf8')).mcpServers.title;
+const bundledMcp = (dir, env) => new StdioClientTransport({
+  command: manifest.command, args: manifest.args.map(arg => arg.replace('${PLUGIN_ROOT}', root).replace('${PLUGIN_DATA}', dir)),
+  env: { ...minimalEnv, ...env }, stderr: 'pipe',
+});
+async function assertPrivateFile(file) {
+  if (windows) await access(file);
+  else assert.equal((await stat(file)).mode & 0o777, 0o600);
+}
 const fixtureCsrf = ['mock', 'token'].join('-');
 
 async function fixture(t, context = {}) {
@@ -97,10 +107,7 @@ async function fixture(t, context = {}) {
 
 test('bundled MCP stdio launcher exposes panel resources and performs a locked, recoverable batch', async t => {
   const f = await fixture(t);
-  const launch = new StdioClientTransport({
-    command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
-    env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe',
-  });
+  const launch = bundledMcp(f.stateDir, f.env);
   const client = new Client({ name: 'session-title-test', version: '0.1.0' });
   t.after(() => client.close());
   await client.connect(launch);
@@ -175,10 +182,10 @@ test('dashboard skips model probing and app refresh probes the local CLI each ti
   const bin = join(f.dir, 'bin');
   await mkdir(bin);
   const log = join(f.dir, 'probes');
-  await writeFile(join(bin, 'agy'), '#!/bin/sh\nprintf "probe\\n" >> "$PROBE_LOG"\nprintf "local-model\\tLocal Model\\n"\n', { mode: 0o755 });
+  await mockCli(bin, 'agy', String.raw`appendFileSync(process.env.PROBE_LOG, 'probe\n'); console.log('local-model\tLocal Model');`);
   const client = new Client({ name: 'model-refresh-test', version: '0.1.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'dist/server.mjs'), `--data-dir=${f.stateDir}`],
-    env: { ...f.env, PATH: `${bin}:${process.env.PATH}`, HOME: f.dir, PROBE_LOG: log }, stderr: 'pipe' });
+    env: { ...f.env, PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: f.dir, PROBE_LOG: log }, stderr: 'pipe' });
   t.after(() => client.close());
   await client.connect(transport);
   const call = name => client.callTool({ name, arguments: {} });
@@ -210,7 +217,7 @@ test('MCP model test uses unsaved configuration and credentials, reports errors,
   const modelRequests = [], modelHeaders = [];
   const f = await fixture(t, { modelRequests, modelHeaders, model: () => 'fix|登录缓存超时' });
   const client = new Client({ name: 'provider-test', version: '0.1.0' });
-  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'bin/session-title-mcp.mjs'), `--data-dir=${f.stateDir}`],
     env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe' });
   t.after(() => client.close());
   await client.connect(transport);
@@ -229,7 +236,7 @@ test('MCP model test uses unsaved configuration and credentials, reports errors,
   const saved = await call('app_update_settings', { settings: { backgroundProvider: provider }, apiKey: savedFixture });
   assert.equal(saved.structuredContent.hasApiKey, true);
   assert.equal(f.store.getApiKey(provider), 'saved-secret');
-  assert.equal((await stat(join(f.stateDir, 'secrets.json'))).mode & 0o777, 0o600);
+  await assertPrivateFile(join(f.stateDir, 'secrets.json'));
   const cleared = await call('app_update_settings', { settings: {}, apiKey: emptyCredential });
   assert.equal(cleared.structuredContent.hasApiKey, false);
   const invalid = await call('app_test_provider', { provider: { ...provider, baseUrl: 'http://example.com/v1' }, apiKey: temporaryFixture });
@@ -264,7 +271,7 @@ test('MCP fetches models with draft and stored keys without exposing credentials
     return send(200, { data: [{ id: 'claude-fixture', display_name: 'Claude' }, { id: req.headers['x-api-key'] }] });
   } });
   const client = new Client({ name: 'api-model-list-test', version: '0.1.0' });
-  const transport = new StdioClientTransport({ command: 'bash', args: [join(root, 'bin/session-title-mcp.sh'), `--data-dir=${f.stateDir}`],
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'bin/session-title-mcp.mjs'), `--data-dir=${f.stateDir}`],
     env: { ...f.env, PLUGIN_ROOT: root }, stderr: 'pipe' });
   let stderr = '';
   transport.stderr.on('data', chunk => { stderr += chunk; });
@@ -321,7 +328,7 @@ test('missing credentials report LS_ENV_MISSING, read offline history, and bridg
   assert.equal(status.title, 'Offline annotated title');
   await assert.rejects(adapter.getConversation('session-a'), { code: 'LS_ENV_MISSING' });
   assert.deepEqual(await f.adapter.cacheBridge(), { connected: true, expiresInSeconds: 604800 });
-  assert.equal((await stat(join(f.stateDir, 'ls_bridge.json'))).mode & 0o777, 0o600);
+  await assertPrivateFile(join(f.stateDir, 'ls_bridge.json'));
   assert.equal((await adapter.getConversation('session-a')).title, 'Original cache title');
 });
 
@@ -348,7 +355,7 @@ test('offline history distinguishes a healthy empty index from missing, incompat
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, last_modified_time TEXT, parent_conversation_id TEXT)');
   db.close();
   await check('ok');
-  if (process.getuid?.() !== 0) {
+  if (!windows && process.getuid() !== 0) {
     await chmod(dbPath, 0);
     await check('permission_denied');
     await chmod(dbPath, 0o600);
@@ -419,11 +426,10 @@ const preEvent = { conversationId: 'session-a', invocationNum: 1, hookEventName:
 const registeredHooks = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'))['Session Title'];
 const registeredPre = registeredHooks.PreInvocation[0];
 
-function runPre(f, event = preEvent, env = {}, args = ['-c', registeredPre.command]) {
-  const result = execute('/bin/bash', args, {
-    cwd: root, timeout: registeredPre.timeout * 1000, env: {
-      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_HOOK: '',
-      ...env,
+function runPre(f, event = preEvent, env = {}, cwd = root) {
+  const result = execHost(registeredPre.command, {
+    cwd, timeout: registeredPre.timeout * 1000, env: {
+      ...minimalEnv, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_HOOK: '', ...env,
     },
   });
   result.child.stdin.end(JSON.stringify(event));
@@ -431,8 +437,8 @@ function runPre(f, event = preEvent, env = {}, args = ['-c', registeredPre.comma
 }
 
 function runStop(f, event) {
-  const result = execute('/bin/bash', ['-c', registeredHooks.Stop[0].command], {
-    cwd: root, timeout: 2000, env: { ...f.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+  const result = execHost(registeredHooks.Stop[0].command, {
+    cwd: root, timeout: 4000, env: { ...minimalEnv, ...f.env,
       PLUGIN_DATA: f.stateDir, PLUGIN_ROOT: root, AGY_SESSION_TITLE_HOOK: '' },
   });
   result.child.stdin.end(JSON.stringify(event));
@@ -464,32 +470,32 @@ test('registered PreInvocation repairs a missing bridge for the running MCP and 
   const f = await fixture(t, { stateName: "state's directory", legacyRoute: true });
   await f.store.updateSettings({ mode: 'background', backgroundProvider: { kind: 'dsh-cli' } });
   const plugin = join(f.dir, "plugin's directory");
-  await symlink(root, plugin, 'dir');
-  const launcher = join(f.dir, 'pre.sh');
-  await symlink(join(plugin, 'bin', 'session-title-pre.sh'), launcher);
-  const env = { PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT,
-    ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: emptyCredential, PATH: `${f.dir}:${dirname(process.execPath)}:/usr/bin:/bin` };
-  await writeFile(join(f.dir, 'dsh'), `#!/bin/sh
-test "$1 $2 $3 $4 $5 \${AGY_SESSION_TITLE_HOOK:-}" = '--profile headless --permission-mode read-only - 1' || exit 1
-test -z "\${ANTIGRAVITY_CSRF_TOKEN:-}" || exit 1
-grep -q 'User input:' || exit 1
-printf '%s\\n' 'fix|Bridge renewals'
-`, { mode: 0o755 });
+  await symlink(root, plugin, windows ? 'junction' : 'dir');
+  const env = { ...minimalEnv, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_LOCAL_ROOT: f.env.AGY_SESSION_TITLE_LOCAL_ROOT,
+    ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: emptyCredential, PATH: [f.dir, nodePath].join(delimiter) };
+  await mockCli(f.dir, 'dsh', `
+    if (process.argv.slice(2).join(' ') !== '--profile headless --permission-mode read-only -'
+      || process.env.AGY_SESSION_TITLE_HOOK !== '1' || process.env.ANTIGRAVITY_CSRF_TOKEN
+      || !readFileSync(0, 'utf8').includes('User input:')) process.exit(1);
+    console.log('fix|Bridge renewals');
+  `);
   const worker = () => execute(process.execPath, [join(root, 'dist/worker.mjs'), '--input', JSON.stringify(preEvent)], { env });
   const client = new Client({ name: 'background-bridge-test', version: '0.1.0' });
   t.after(() => client.close());
-  await client.connect(new StdioClientTransport({ command: '/bin/bash', args: [join(root, 'bin/session-title-mcp.sh')], env }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'bin/session-title-mcp.mjs')], env }));
   const status = async () => (await client.callTool({ name: 'app_get_connection_status', arguments: {} })).structuredContent;
   await assert.rejects(worker(), { code: 1 });
   assert.equal(f.store.getWorkerStatus().code, 'LS_ENV_MISSING');
   assert.equal((await status()).code, 'LS_ENV_MISSING');
 
-  const hint = await runPre(f, { ...preEvent, invocationNum: 2 }, { PLUGIN_ROOT: plugin }, [launcher]);
+  const hint = await runPre(f, { ...preEvent, invocationNum: 2 }, { PLUGIN_ROOT: plugin }, plugin);
   assert.equal(hint.stderr, '');
   const command = hintCommand(hint.stdout);
-  assert.match(command, /plugin'\\''s directory/);
-  assert.match(command, /state'\\''s directory/);
-  const { stdout } = await execute('/bin/bash', ['-c', command], { env: { ...env, ...f.env } });
+  for (const name of ['plugin', 'state']) {
+    const segment = windows ? name + "'s directory" : name + "'\\''s directory";
+    assert.ok(command.includes(segment), command);
+  }
+  const { stdout } = await execHost(command, { env: { ...env, ...f.env } });
   assert.deepEqual(JSON.parse(stdout), { connected: true, expiresInSeconds: 604800 });
   assert.deepEqual(await status(), { connected: true });
   const started = performance.now();
@@ -589,7 +595,7 @@ test('PreInvocation deduplicates concurrent hints and retries the same conversat
   hintCommand(hinted.stdout);
   const hintPath = join(f.stateDir, 'bridge-hint.json');
   const hint = JSON.parse(await readFile(hintPath));
-  assert.equal((await stat(hintPath)).mode & 0o777, 0o600);
+  await assertPrivateFile(hintPath);
   const [id] = Object.keys(hint.conversationHints);
   const repeated = { ...preEvent, conversationId: id, invocationNum: 10 };
   const different = id === preEvent.conversationId ? another : preEvent;
@@ -1152,8 +1158,7 @@ test('registered Stop hook dispatches the bundled worker against the mock langua
   await f.store.updateSettings({ mode: 'background' });
   const manifest = JSON.parse(await readFile(join(root, 'hooks.json'), 'utf8'));
   const command = manifest['Session Title'].Stop[0].command;
-  const { spawn } = await import('node:child_process');
-  const child = spawn('/bin/bash', ['-c', command], {
+  const child = spawnHost(command, {
     cwd: root,
     env: { ...process.env, ...f.env, PLUGIN_ROOT: root, PLUGIN_DATA: f.stateDir, AGY_SESSION_TITLE_HOOK: '' },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -1167,7 +1172,7 @@ test('registered Stop hook dispatches the bundled worker against the mock langua
   });
   assert.equal(exit, 0);
   assert.equal(stdout, '{}\n');
-  for (let attempt = 0; attempt < 25 && !f.store.getWorkerStatus(); attempt += 1) await delay(70);
+  await waitUntil(() => f.store.getWorkerStatus(), 'Stop did not start the bundled worker');
   assert.equal(f.store.getWorkerStatus()?.source, 'heuristic');
   assert.equal(f.store.getWorkerStatus()?.code, 'PROVIDER_UNCONFIGURED');
   assert.equal(f.rows.get('session-a').annotations.title, '🐛 Fix｜cache invalidation');
@@ -1183,9 +1188,9 @@ test('registered Stop acknowledges both default and explicit zero-config before 
     if (configured) await f.store.updateSettings({ mode: 'zero-config' });
     const started = performance.now();
     try {
-      const { stdout } = await execute('/bin/bash', ['-c', command], {
+      const { stdout } = await execHost(command, {
         cwd: root, timeout: 2000,
-        env: { ...f.env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PLUGIN_DATA: f.stateDir, PLUGIN_ROOT: root },
+        env: { ...minimalEnv, ...f.env, PLUGIN_DATA: f.stateDir, PLUGIN_ROOT: root },
       });
       assert.equal(stdout, '{}\n');
       assert.equal(f.store.readBridge(), undefined);
@@ -1312,10 +1317,10 @@ test('opening a disconnected panel tells the assistant how to establish a bridge
   await client.connect(transport);
   const opened = await client.callTool({ name: 'open_session_title_panel', arguments: {} });
   assert.match(opened.content[0].text, /LS_ENV_MISSING/);
-  const command = opened.structuredContent.message.match(/run (node .* --cache-ls) in the current/)?.[1];
+  const command = opened.structuredContent.message.match(/run (node .* --cache-ls --data-dir .*) in the current/)?.[1];
   assert.ok(command);
-  const { stdout } = await execute('/bin/bash', ['-c', command], { env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } });
-  assert.deepEqual(JSON.parse(stdout), [await realpath(cli), '--cache-ls']);
+  const { stdout } = await execHost(command, { env: minimalEnv });
+  assert.deepEqual(JSON.parse(stdout), [await realpath(cli), '--cache-ls', '--data-dir', f.stateDir]);
 });
 
 test('model history preview pages all candidates without a twelve-row model cutoff', async t => {
@@ -1429,7 +1434,7 @@ test('zero-config MCP handles slash modes, dynamic history, manual edits, locale
   const f = await fixture(t);
   const client = new Client({ name: 'zero-config-matrix', version: '0.1.0' });
   t.after(() => client.close());
-  await client.connect(new StdioClientTransport({ command: '/bin/bash', args: [join(root, 'bin/session-title-mcp.sh')],
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'bin/session-title-mcp.mjs')],
     env: { ...f.env, PLUGIN_DATA: f.stateDir } }));
   const setTitle = async args => (await client.callTool({ name: 'set_session_title', arguments: args })).structuredContent;
   const live = 'session-a';

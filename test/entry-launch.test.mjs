@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { minimalEnv, windows } from './platform-fixtures.mjs';
 import { isMain } from '../src/entry.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const minimalEnv = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
 const execute = promisify(execFile);
 
 async function fixture(t) {
@@ -50,7 +50,7 @@ test('entry comparison handles missing and unresolvable argv safely', () => {
   assert.equal(isMain(import.meta.url, join(root, 'missing-entry')), false);
 });
 
-test('MCP initializes through symlinked server and shell launcher in a minimal environment', async t => {
+test('MCP initializes through symlinked server and shell launcher in a minimal environment', { skip: windows }, async t => {
   const dir = await fixture(t);
   const server = join(dir, 'server.mjs');
   const launcher = join(dir, 'launcher.sh');
@@ -63,7 +63,7 @@ test('MCP initializes through symlinked server and shell launcher in a minimal e
   await initialize(t, '/bin/bash', [join(plugin, 'bin/session-title-mcp.sh'), `--data-dir=${join(dir, 'plugin-data')}`]);
 });
 
-test('CLI and its wrapper run through individual symlinks', async t => {
+test('CLI and its wrapper run through individual symlinks', { skip: windows }, async t => {
   const dir = await fixture(t);
   for (const [name, target] of [['cli.mjs', 'dist/cli.mjs'], ['wrapper.mjs', 'bin/agy-title-cli.mjs']]) {
     const link = join(dir, name);
@@ -73,7 +73,7 @@ test('CLI and its wrapper run through individual symlinks', async t => {
   }
 });
 
-test('MCP uses Node from PATH ahead of system and version-manager installs', async t => {
+test('MCP uses Node from PATH ahead of system and version-manager installs', { skip: windows }, async t => {
   const dir = await fixture(t);
   await writeFile(join(dir, 'node'), '#!/bin/sh\nif [ "$1" = -v ]; then echo v22.1.0; else printf "%s\\n" "$@"; fi\n', { mode: 0o755 });
   const { stdout } = await execute('/bin/bash', [join(root, 'bin/session-title-mcp.sh'), '--passed-arg'], {
@@ -82,7 +82,7 @@ test('MCP uses Node from PATH ahead of system and version-manager installs', asy
   assert.deepEqual(stdout.trim().split('\n'), [join(root, 'dist/server.mjs'), '--passed-arg']);
 });
 
-test('Node discovery skips older PATH versions and explains a missing compatible runtime', async t => {
+test('Node discovery skips older PATH versions and explains a missing compatible runtime', { skip: windows }, async t => {
   const dir = await fixture(t);
   const old = join(dir, 'old');
   const later = join(dir, 'later');
@@ -119,7 +119,7 @@ test('Node discovery skips older PATH versions and explains a missing compatible
   await assert.rejects(find(later + '-missing'), error => error.code === 1 && /No Node executable found/.test(error.stderr));
 });
 
-test('symlinked Stop launcher dispatches background hook without HOME or PLUGIN_ROOT', async t => {
+test('symlinked Stop launcher dispatches background hook without HOME or PLUGIN_ROOT', { skip: windows }, async t => {
   const dir = await fixture(t);
   const plugin = join(dir, 'actual-plugin');
   const script = join(plugin, 'bin/session-title-stop.sh');

@@ -1,5 +1,5 @@
 import {
-  chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync,
+  closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync,
   readFileSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -93,8 +93,8 @@ function readJson(path, fallback, privateFile = false) {
   try {
     if (privateFile) {
       const info = lstatSync(path);
-      if (!info.isFile() || (info.mode & 0o777) !== 0o600) {
-        throw new PluginError('PRIVATE_FILE_PERMISSIONS', 'Set the plugin credential file mode to 0600 and use a regular file.');
+      if (!info.isFile() || (process.platform !== 'win32' && (info.mode & 0o777) !== 0o600)) {
+        throw new PluginError('PRIVATE_FILE_PERMISSIONS', 'Use a regular file for plugin credentials and set its permissions to 0600 on macOS/Linux.');
       }
     }
     return JSON.parse(readFileSync(path, 'utf8'));
@@ -105,11 +105,21 @@ function readJson(path, fallback, privateFile = false) {
   }
 }
 
+const renameWait = new Int32Array(new SharedArrayBuffer(4));
+
 function writeJson(path, value) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, path);
+    for (const backoff of [0, 5, 10, 20, 40]) {
+      if (backoff) Atomics.wait(renameWait, 0, 0, backoff);
+      try {
+        renameSync(temporary, path);
+        return;
+      } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || backoff === 40) throw error;
+      }
+    }
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -123,10 +133,11 @@ function removeAbandonedLock(path) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    const stat = lstatSync(path);
-    if (Date.now() - stat.mtimeMs < 2000) return;
+    const stat = lstatSync(path, { bigint: true });
+    if (Date.now() - Number(stat.mtimeMs) < 2000) return;
     const pid = Number(readFileSync(path, 'utf8'));
     if (!Number.isSafeInteger(pid) || pid < 1) return;
+    // Node reports a missing Windows or POSIX process as ESRCH. Access denied is ambiguous.
     try {
       process.kill(pid, 0);
       return;
@@ -136,7 +147,9 @@ function removeAbandonedLock(path) {
     // Serialize stale removal so a second waiter cannot remove a replacement lock.
     const fd = openSync(cleanup, 'wx', 0o600);
     try {
-      if (lstatSync(path).ino === stat.ino) unlinkSync(path);
+      const current = lstatSync(path, { bigint: true });
+      if (current.ino === stat.ino && current.dev === stat.dev
+        && current.mtimeNs === stat.mtimeNs && current.birthtimeNs === stat.birthtimeNs) unlinkSync(path);
     } finally {
       closeSync(fd);
       unlinkSync(cleanup);
@@ -232,7 +245,6 @@ export function createStore(dir, env = process.env, { clock = Date.now, bridgeHi
           }
           const { origin, endpoint } = endpointScope(provider.baseUrl);
           writeJson(secretPath, { apiKey, origin, endpoint });
-          chmodSync(secretPath, 0o600);
         } else if (existsSync(secretPath)) {
           unlinkSync(secretPath);
         }

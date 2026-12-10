@@ -16,7 +16,6 @@ import { promisify } from "node:util";
 
 // src/core/store.mjs
 import {
-  chmodSync,
   closeSync,
   existsSync,
   linkSync,
@@ -19823,8 +19822,8 @@ function readJson(path, fallback, privateFile = false) {
   try {
     if (privateFile) {
       const info = lstatSync(path);
-      if (!info.isFile() || (info.mode & 511) !== 384) {
-        throw new PluginError("PRIVATE_FILE_PERMISSIONS", "Set the plugin credential file mode to 0600 and use a regular file.");
+      if (!info.isFile() || process.platform !== "win32" && (info.mode & 511) !== 384) {
+        throw new PluginError("PRIVATE_FILE_PERMISSIONS", "Use a regular file for plugin credentials and set its permissions to 0600 on macOS/Linux.");
       }
     }
     return JSON.parse(readFileSync(path, "utf8"));
@@ -19834,11 +19833,20 @@ function readJson(path, fallback, privateFile = false) {
     throw new PluginError("DATA_READ_FAILED", "Unable to read plugin data. Check file permissions and JSON syntax.");
   }
 }
+var renameWait = new Int32Array(new SharedArrayBuffer(4));
 function writeJson(path, value) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 384, flag: "wx" });
-    renameSync(temporary, path);
+    for (const backoff of [0, 5, 10, 20, 40]) {
+      if (backoff) Atomics.wait(renameWait, 0, 0, backoff);
+      try {
+        renameSync(temporary, path);
+        return;
+      } catch (error62) {
+        if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error62.code) || backoff === 40) throw error62;
+      }
+    }
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -19851,8 +19859,8 @@ function removeAbandonedLock(path) {
     } catch (error62) {
       if (error62.code !== "ENOENT") throw error62;
     }
-    const stat2 = lstatSync(path);
-    if (Date.now() - stat2.mtimeMs < 2e3) return;
+    const stat2 = lstatSync(path, { bigint: true });
+    if (Date.now() - Number(stat2.mtimeMs) < 2e3) return;
     const pid = Number(readFileSync(path, "utf8"));
     if (!Number.isSafeInteger(pid) || pid < 1) return;
     try {
@@ -19863,7 +19871,8 @@ function removeAbandonedLock(path) {
     }
     const fd = openSync(cleanup, "wx", 384);
     try {
-      if (lstatSync(path).ino === stat2.ino) unlinkSync(path);
+      const current = lstatSync(path, { bigint: true });
+      if (current.ino === stat2.ino && current.dev === stat2.dev && current.mtimeNs === stat2.mtimeNs && current.birthtimeNs === stat2.birthtimeNs) unlinkSync(path);
     } finally {
       closeSync(fd);
       unlinkSync(cleanup);
@@ -19949,7 +19958,6 @@ function createStore(dir, env = process.env, { clock = Date.now, bridgeHintCoold
           }
           const { origin, endpoint } = endpointScope(provider.baseUrl);
           writeJson(secretPath, { apiKey, origin, endpoint });
-          chmodSync(secretPath, 384);
         } else if (existsSync(secretPath)) {
           unlinkSync(secretPath);
         }
@@ -20156,7 +20164,7 @@ var routes = [
 ];
 var bridgeAgeMs = 7 * 24 * 60 * 6e4;
 var bridgeIssues = {
-  LS_ENV_MISSING: "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.",
+  LS_ENV_MISSING: "Set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN, or run node bin/agy-title-cli.mjs --cache-ls in an active Antigravity session.",
   LS_BRIDGE_EXPIRED: "The cached language-server bridge has expired. Refresh it from the active Antigravity session.",
   LS_AUTH_FAILED: "The language server rejected the current CSRF credential. Refresh it from the active Antigravity session.",
   LS_UNREACHABLE: "The Antigravity language server could not be reached. Recheck the endpoint and session."
@@ -20193,7 +20201,7 @@ function normalizeConversation(raw, fallbackId) {
   };
 }
 function localDataRoot(env = process.env, dir = env.PLUGIN_DATA) {
-  const cli = dir?.split(/[\\/]/).includes("antigravity-cli");
+  const cli = dir?.split(/[\\/]/).some((part) => (process.platform === "win32" ? part.toLowerCase() : part) === "antigravity-cli");
   if (env.AGY_SESSION_TITLE_LOCAL_ROOT) return env.AGY_SESSION_TITLE_LOCAL_ROOT;
   if (env.ANTIGRAVITY_APP_DATA_DIR && isAbsolute(env.ANTIGRAVITY_APP_DATA_DIR)) return env.ANTIGRAVITY_APP_DATA_DIR;
   return join2(homedir2(), ".gemini", cli ? "antigravity-cli" : "antigravity");
@@ -20204,7 +20212,8 @@ function normalizeMessageWhitespace(text = "") {
 var humanSources = /* @__PURE__ */ new Set(["USER", "USER_EXPLICIT"]);
 async function readUserMessages(transcriptPath, { firstOnly = false, keepOriginal = false, signal } = {}) {
   if (!transcriptPath) return { messages: [], turns: 0 };
-  const path = transcriptPath.startsWith("~/") ? join2(homedir2(), transcriptPath.slice(2)) : transcriptPath;
+  const usesHome = transcriptPath.startsWith("~/") || process.platform === "win32" && transcriptPath.startsWith("~\\");
+  const path = usesHome ? join2(homedir2(), transcriptPath.slice(2)) : transcriptPath;
   if (!isAbsolute(path)) return { messages: [], turns: 0 };
   const messages = [];
   let turns = 0;
@@ -20267,7 +20276,7 @@ var failedIndex = (indexStatus) => ({ rows: [], indexStatus, indexError: indexFa
 async function sqliteRows(dbPath, limit) {
   try {
     if (!(await stat(dbPath)).isFile()) return failedIndex("unreadable");
-    await access(dbPath, constants.R_OK);
+    if (process.platform !== "win32") await access(dbPath, constants.R_OK);
   } catch (error62) {
     if (["ENOENT", "ENOTDIR"].includes(error62.code)) return failedIndex("missing");
     if (["EACCES", "EPERM"].includes(error62.code)) return failedIndex("permission_denied");
@@ -20302,7 +20311,7 @@ async function sqliteRows(dbPath, limit) {
       const { stdout } = await run(
         "sqlite3",
         ["-readonly", "-json", dbPath, sql],
-        { timeout: 1200, maxBuffer: 1024 ** 2 }
+        { timeout: 1200, maxBuffer: 1024 ** 2, windowsHide: true }
       );
       return JSON.parse(stdout || "[]");
     };
@@ -20689,7 +20698,23 @@ import { promisify as promisify2 } from "node:util";
 import { tmpdir, homedir as homedir3 } from "node:os";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { accessSync, closeSync as closeSync2, constants as constants2, fstatSync, openSync as openSync2, readFileSync as readFileSync3, readSync, statSync as statSync2 } from "node:fs";
-import { delimiter, join as join3 } from "node:path";
+import { delimiter, extname, join as join3, posix as posix2, win32 as win322 } from "node:path";
+
+// bin/node-runtime.mjs
+import { dirname, posix, win32 } from "node:path";
+function pathEntries(value, platform = process.platform) {
+  const path = platform === "win32" ? win32 : posix;
+  return (value || "").split(path.delimiter).map((dir) => platform === "win32" ? dir.replace(/^"(.*)"$/, "$1") : dir).filter((dir) => path.isAbsolute(dir) && (platform !== "win32" || /^[a-z]:|^[\\/]{2}/i.test(dir)));
+}
+function withPath(env, value) {
+  const childEnv = { ...env };
+  for (const key of Object.keys(childEnv)) {
+    if (key === "PATH" || process.platform === "win32" && key.toUpperCase() === "PATH") delete childEnv[key];
+  }
+  return { ...childEnv, PATH: value };
+}
+
+// src/core/provider.mjs
 var run2 = promisify2(execFile2);
 var model = (id, label = id) => ({ id, label });
 var vendor = (kind, id, label, baseUrl = "", apiKeyEnv = "", models = [], keyless = false) => ({
@@ -20846,33 +20871,82 @@ function resolveAgyCliModel(value = "", effort = "") {
   const resolved = effort === "xhigh" && !["gemini-4-hydrogen", "gemini-4-neon"].includes(family) ? "high" : effort;
   return `${family}-${resolved}`;
 }
-function searchPath(env) {
-  return [.../* @__PURE__ */ new Set([
-    ...(env.PATH || "").split(delimiter).filter((dir) => dir.startsWith("/")),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    ...env.HOME ? [join3(env.HOME, ".local/bin")] : []
-  ])].join(delimiter);
+function providerSearchDirs(env, platform = process.platform) {
+  const windows = platform === "win32";
+  const path = windows ? win322 : posix2;
+  const home = windows ? env.USERPROFILE || env.HOME : env.HOME;
+  const under = (base, ...parts) => base ? path.join(base, ...parts) : "";
+  const locations = windows ? [
+    under(env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin"),
+    under(env.LOCALAPPDATA, "Programs", "Antigravity", "resources", "app", "bin"),
+    under(env.LOCALAPPDATA, "Programs", "Antigravity", "bin"),
+    under(env.LOCALAPPDATA, "Programs", "Antigravity"),
+    under(env.ProgramFiles, "Antigravity", "resources", "app", "bin"),
+    under(env.APPDATA, "npm")
+  ] : ["/opt/homebrew/bin", "/usr/local/bin"];
+  const value = env.PATH ?? (windows ? Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] : "");
+  const localBin = under(home, ".local", "bin");
+  const fallback = windows ? [localBin, ...locations] : [...locations, localBin];
+  return [.../* @__PURE__ */ new Set([...pathEntries(value, platform), ...fallback.filter((dir) => path.isAbsolute(dir))])];
 }
-function executable(name, path) {
-  for (const dir of path.split(delimiter)) {
-    if (!dir.startsWith("/")) continue;
-    const candidate = join3(dir, name);
-    try {
-      accessSync(candidate, constants2.X_OK);
-      if (statSync2(candidate).isFile()) return candidate;
-    } catch {
+function isExecutable(candidate) {
+  try {
+    accessSync(candidate, process.platform === "win32" ? constants2.F_OK : constants2.X_OK);
+    return statSync2(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+function findProviderExecutable(name, dirs, env, platform = process.platform, isFile = isExecutable) {
+  const windows = platform === "win32";
+  const path = windows ? win322 : posix2;
+  const extensions = windows ? [.../* @__PURE__ */ new Set([
+    ...(env.PATHEXT || "").toLowerCase().split(";").filter((ext) => [".exe", ".cmd", ".bat"].includes(ext)),
+    ".exe",
+    ".cmd",
+    ".bat"
+  ])] : [""];
+  for (const dir of dirs) {
+    for (const ext of extensions) {
+      const candidate = path.join(dir, name + ext);
+      if (isFile(candidate)) return candidate;
     }
   }
 }
+function providerInvocation(file2, args, env, { allowBatch = true, platform = process.platform } = {}) {
+  if (platform !== "win32" || !/^\.(?:cmd|bat)$/i.test(extname(file2))) return [file2, args];
+  const path = win322;
+  if (statSync2(file2).size <= 32 * 1024) {
+    const source = readFileSync3(file2, "utf8");
+    for (const match of source.matchAll(/"(?:%dp0%|%~dp0)[\\/]?([^"%\r\n]+\.(?:[cm]?js|exe))"\s+%\*/gi)) {
+      const target = path.resolve(path.dirname(file2), match[1]);
+      if (!isExecutable(target)) continue;
+      return /\.exe$/i.test(target) ? [target, args] : [process.execPath, [target, ...args]];
+    }
+  }
+  if (!allowBatch || /["%!?^\r\n]/.test(file2) || args.some((arg) => !/^[\w .:/\\-]+$/.test(arg))) {
+    throw providerIssue("PROVIDER_UNCONFIGURED", "Use a native CLI executable or an npm launcher for this provider.", "providerNativeCliRequired");
+  }
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || process.env.SystemRoot;
+  if (!systemRoot || !path.isAbsolute(systemRoot)) throw new PluginError("PROVIDER_UNCONFIGURED", "Windows SystemRoot is unavailable.");
+  const command = [file2, ...args].map((arg) => '"' + arg + '"').join(" ");
+  return [path.join(systemRoot, "System32", "cmd.exe"), ["/d", "/s", "/v:off", "/c", '"' + command + '"'], { windowsVerbatimArguments: true }];
+}
 async function discoverProviderCatalog({ env = process.env, probeAgyModels = false } = {}) {
-  const path = searchPath(env);
-  const agy = executable("agy", path);
+  const dirs = providerSearchDirs(env);
+  const agy = findProviderExecutable("agy", dirs, env);
   let agyModels = PROVIDER_PRESETS.agyModels;
   if (agy && probeAgyModels) {
     agyModels = await (async () => {
       try {
-        const { stdout } = await run2(agy, ["models"], { env: { ...env, PATH: path }, timeout: 12e3, maxBuffer: 65536, windowsHide: true });
+        const [command, args, options] = providerInvocation(agy, ["models"], env);
+        const { stdout } = await run2(command, args, {
+          ...options,
+          env: withPath(env, dirs.join(delimiter)),
+          timeout: 12e3,
+          maxBuffer: 65536,
+          windowsHide: true
+        });
         const parsed = stdout.split(/\r?\n/).flatMap((line) => {
           const [id, label, ...rest] = line.split("	");
           return id && label && !rest.length && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id.trim()) ? [model(id.trim(), `${label.trim()} · ${id.trim()}`)] : [];
@@ -20888,13 +20962,13 @@ async function discoverProviderCatalog({ env = process.env, probeAgyModels = fal
   return { providers: {
     "agy-cli": { installed: Boolean(agy), supportsModel: true, models: agyModels, efforts: PROVIDER_PRESETS.cliEfforts },
     "codex-cli": {
-      installed: Boolean(executable("codex", path)),
+      installed: Boolean(findProviderExecutable("codex", dirs, env)),
       supportsModel: true,
       models: withConfiguredModels(PROVIDER_PRESETS.codexModels, codexModel ? [model(codexModel)] : []),
       efforts: PROVIDER_PRESETS.cliEfforts
     },
     "dsh-cli": {
-      installed: Boolean(executable("dsh", path)),
+      installed: Boolean(findProviderExecutable("dsh", dirs, env)),
       supportsModel: true,
       models: withConfiguredModels(PROVIDER_PRESETS.dshModels, dsh.models),
       efforts: PROVIDER_PRESETS.dshEfforts
@@ -21048,7 +21122,8 @@ async function callProvider(store, provider, prompt, signal, apiKey) {
   const efforts = provider.kind === "dsh-cli" ? PROVIDER_PRESETS.dshEfforts : isApiProviderKind(provider.kind) ? PROVIDER_PRESETS.apiEfforts : PROVIDER_PRESETS.cliEfforts;
   if (provider.effort && !efforts.some((item) => item.id === provider.effort)) throw providerIssue("PROVIDER_UNCONFIGURED", "The selected reasoning effort is not supported by this provider.", "providerEffortUnsupported");
   if (isApiProviderKind(provider.kind)) return callApiProvider(store, provider, prompt, signal, apiKey);
-  const env = { ...process.env, PATH: searchPath(process.env), AGY_SESSION_TITLE_HOOK: "1" };
+  const dirs = providerSearchDirs(process.env);
+  const env = { ...withPath(process.env, dirs.join(delimiter)), AGY_SESSION_TITLE_HOOK: "1" };
   delete env.ANTIGRAVITY_CSRF_TOKEN;
   delete env.ANTIGRAVITY_LS_ADDRESS;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
@@ -21109,7 +21184,10 @@ ${prompt.user}`;
       }
       args.push("--permission-mode", "read-only", "-");
     } else throw new PluginError("PROVIDER_UNCONFIGURED", "Choose a model provider.");
-    const childRun = run2(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    const file2 = findProviderExecutable(command, dirs, env);
+    if (!file2) throw new PluginError("PROVIDER_UNCONFIGURED", "The selected CLI was not found. Install it or add it to PATH.");
+    const [executable, argv, options] = providerInvocation(file2, args, env, { allowBatch: command !== "agy" });
+    const childRun = run2(executable, argv, { ...options, cwd, env, signal, maxBuffer: 65536, windowsHide: true });
     if (command === "codex" || command === "dsh") {
       childRun.child.stdin.on("error", () => {
       });
@@ -21844,13 +21922,14 @@ function createTitleService({ store, adapter, env = process.env }) {
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+var comparable = (path) => process.platform === "win32" ? path.toLowerCase() : path;
 function isMain(moduleUrl, entry = process.argv[1]) {
   if (!entry) return false;
   const modulePath = fileURLToPath(moduleUrl);
   try {
-    return realpathSync(modulePath) === realpathSync(entry);
+    return comparable(realpathSync(modulePath)) === comparable(realpathSync(entry));
   } catch {
-    return resolve(modulePath) === resolve(entry);
+    return comparable(resolve(modulePath)) === comparable(resolve(entry));
   }
 }
 

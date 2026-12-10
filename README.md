@@ -4,10 +4,13 @@
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center">
   <a href="https://github.com/Daytimeflow/agy-session-title/releases"><img src="https://img.shields.io/github/v/release/Daytimeflow/agy-session-title?style=flat-square&amp;label=Release" alt="Release"></a>
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-blue?style=flat-square" alt="Platform: macOS | Linux">
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blue?style=flat-square" alt="Platform: macOS | Linux | Windows">
   <img src="https://img.shields.io/badge/Node.js-22%2B-green?style=flat-square" alt="Node.js 22+">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License: MIT">
 </p>
+
+[![Mentioned in Awesome Antigravity Plugins](https://img.shields.io/badge/Awesome-Antigravity%20Plugins-6366f1?style=flat-square&logo=google&logoColor=white)](https://github.com/biTQ-m/awesome-antigravity-plugins)
+
 <p align="center"><a href="#what-problem-does-it-solve">The problem</a> · <a href="#installation">Installation</a> · <a href="#naming-modes-and-features">Features</a> · <a href="#who-is-it-for">Who it's for</a> · <a href="#faq">FAQ</a> · <a href="#-about">About</a></p>
 <p align="center"><img src="assets/hero-promo.png" alt="Session Title before and after automatic naming" width="100%"></p>
 
@@ -23,17 +26,28 @@ After a few days of coding in Antigravity, a long list of conversations can be h
 
 ## Installation
 
-You need **macOS or Linux, Bash, and Node.js 22+**. The launchers skip older Node versions and continue looking for a suitable one. Antigravity App **2.34.0+** supports the interactive panel; text-only clients can use MCP tools or the CLI. Native Windows is not currently supported.
+Session Title supports **Windows 10/11, macOS, and Linux**. Install **Node.js 22+** and make sure Antigravity can find `node` on PATH. If Antigravity starts an older Node, the launcher checks other installed versions. Antigravity App **2.34.0+** supports the interactive panel. Text clients can use the MCP tools or CLI.
 
 ### Option A: Release archive (recommended)
 
-Download `agy-session-title-v0.3.2.zip` or `agy-session-title-v0.3.2.tar.gz` and its matching `.sha256` from [v0.3.2 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.3.2). Verify and extract the archive, then run from the extracted directory:
+Download `agy-session-title-v0.4.0.zip` or `agy-session-title-v0.4.0.tar.gz` and its matching `.sha256` from [v0.4.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.4.0). Verify and extract the archive, then run from the extracted directory:
 
 ```sh
 ./scripts/install.sh
 ```
 
 The archive contains the runtime bundles; no `npm install` is needed. If the `agy` CLI is available, the script validates the plugin strictly and installs it. Otherwise it copies files to `~/.gemini/config/plugins/agy-session-title`; reload plugins or restart the App afterward. You can also choose the extracted directory in **Customizations → Installed → Install from local directory** in the App.
+
+**Windows (PowerShell 5.1 or 7)**
+
+Run these commands from the extracted directory. PowerShell 7 users can substitute `pwsh` for `powershell.exe`.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+node .\bin\agy-title-cli.mjs --help
+```
+
+If `agy` is available, the script validates the plugin and installs it using `agy plugin install`. Otherwise it copies the plugin to `%USERPROFILE%\.gemini\config\plugins\agy-session-title`. Use `-Dir <path>` to choose another directory, `-Symlink` to link to the checkout (with a junction fallback), and `-Rebuild` to rebuild from source.
 
 ### Option B: Clone the source
 
@@ -47,7 +61,7 @@ For development, `./scripts/install.sh --symlink` links the checkout so it can f
 
 1. Open **Session Title** from the App's Plugins menu, or ask the assistant to call `open_session_title_panel`.
 2. Start a new conversation and send a specific request. Look for a title such as `🐛 Fix｜Search cache expiry`. The default mode relies on the conversation assistant to perform the naming, so success is not guaranteed on every request.
-3. Run `bin/agy-title-cli.mjs --status` from the plugin directory to inspect connection and worker status. Add `--conversation-id YOUR_ID` when needed, or `--surface cli` for the CLI profile in a separate shell. App and CLI profiles can use different data directories.
+3. Run `node bin/agy-title-cli.mjs --status` from the plugin directory to inspect connection and worker status. Add `--conversation-id YOUR_ID` when needed, or `--surface cli` for the CLI profile in a separate shell. App and CLI profiles can use different data directories.
 
 <details>
 <summary><strong>Updates, uninstall, CLI diagnostics, and local development</strong></summary>
@@ -59,19 +73,26 @@ To update, download and extract the new release and install it again. If a manua
 ./scripts/uninstall.sh --purge-data # also delete standard App and CLI plugin data
 ```
 
-The uninstall script removes Session Title symlinks and copies with the install marker. For older unmarked installations made through Antigravity, uninstall from the App's installed plugins list or run `agy plugin uninstall agy-session-title`.
+Uninstall from Windows PowerShell. The first command keeps settings, rollback records, and cached credentials. Use `-Dir <path>` for a custom installation.
 
-`--purge-data` removes `~/.gemini/antigravity/plugin_data/agy-session-title` and `~/.gemini/antigravity-cli/plugin_data/agy-session-title`, including settings, state, rollback records, bridge cache, and saved API keys. Custom data paths and keys in environment variables are preserved. Use `--dir PATH` for a custom installation path.
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData
+```
+
+The uninstall scripts remove Session Title symlinks, Windows junctions, and copies with the install marker. For older unmarked installations made through Antigravity, uninstall from the App's installed plugins list or run `agy plugin uninstall agy-session-title`.
+
+`--purge-data` / `-PurgeData` removes `~/.gemini/antigravity/plugin_data/agy-session-title` and `~/.gemini/antigravity-cli/plugin_data/agy-session-title`, including settings, state, rollback records, bridge cache, and saved API keys. Custom data paths and keys in environment variables are preserved. Use `--dir PATH` for a custom installation path.
 
 ```sh
-bin/agy-title-cli.mjs --status
-bin/agy-title-cli.mjs --get-settings
-bin/agy-title-cli.mjs --set-settings '{"dynamicHistoryRetitle":true}'
-your-secret-command | bin/agy-title-cli.mjs --set-settings '{}' --api-key-stdin
-bin/agy-title-cli.mjs --cache-ls
-bin/agy-title-cli.mjs --preview-history --filter unformatted
-bin/agy-title-cli.mjs --apply-history reviewed-titles.json
-bin/agy-title-cli.mjs --rollback
+node bin/agy-title-cli.mjs --status
+node bin/agy-title-cli.mjs --get-settings
+node bin/agy-title-cli.mjs --set-settings '{"dynamicHistoryRetitle":true}'
+your-secret-command | node bin/agy-title-cli.mjs --set-settings '{}' --api-key-stdin
+node bin/agy-title-cli.mjs --cache-ls
+node bin/agy-title-cli.mjs --preview-history --filter unformatted
+node bin/agy-title-cli.mjs --apply-history reviewed-titles.json
+node bin/agy-title-cli.mjs --rollback
 ```
 
 Run `--cache-ls` in an active Antigravity session that has the LS environment variables, for example through the assistant's `run_command`. Review the preview and put selected items in JSON before applying. `expectedTitle` helps avoid overwriting subsequent changes:
@@ -88,7 +109,7 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.3.2.zip --strict
+agy plugin validate release/agy-session-title-v0.4.0.zip --strict
 ```
 
 </details>
@@ -127,13 +148,13 @@ The panel previews up to 50 recent top-level conversations using local rules or 
 <details>
 <summary><strong>Connection bridge, privacy, and security boundaries</strong></summary>
 
-Writing titles requires an active Antigravity language server and `ANTIGRAVITY_LS_ADDRESS` plus `ANTIGRAVITY_CSRF_TOKEN`. A successful `--cache-ls` stores credentials in `ls_bridge.json` in the plugin data directory, with mode `0600` and a maximum lifetime of seven days. When the bridge is missing, expired, rejected, or unreachable, the PreInvocation hook can prompt for renewal through an active session; prompts for the same session have a five-minute cooldown. Do not share the cache file.
+Writing titles requires an active Antigravity language server and `ANTIGRAVITY_LS_ADDRESS` plus `ANTIGRAVITY_CSRF_TOKEN`. A successful `--cache-ls` stores credentials in `ls_bridge.json` in the plugin data directory, with mode `0600` on macOS/Linux, inherited directory permissions on Windows, and a maximum lifetime of seven days. When the bridge is missing, expired, rejected, or unreachable, the PreInvocation hook can prompt for renewal through an active session; prompts for the same session have a five-minute cooldown. Do not share the cache file.
 
-A saved API key is stored in `secrets.json` with mode `0600` and bound to the configured endpoint; an old saved key is not sent to a new endpoint. The panel only reports whether a key exists. Keep the service path, such as `/v1`, in the Base URL. You can test an unsaved configuration in the panel; the test sends a sample message to the selected service.
+A saved API key is stored in `secrets.json` with mode `0600` on macOS/Linux or inherited directory permissions on Windows, and bound to the configured endpoint; an old saved key is not sent to a new endpoint. The panel only reports whether a key exists. Keep the service path, such as `/v1`, in the Base URL. You can test an unsaved configuration in the panel; the test sends a sample message to the selected service.
 
 First-title generation sends the first human message, truncated to 4096 UTF-8 bytes. Dynamic retitling sends the current title and the first and most recent human messages, up to eight messages and 1400 bytes each. Model-assisted history preview also sends relevant human messages to the selected model. `codex` and `dsh` receive prompts over stdin; due to the current CLI protocol, `agy` receives its prompt via `-p`, which can be visible in local process information. Decide whether your message content is appropriate to send before using an external service.
 
-The **Connect to edit titles** button appears only in conversation views where the host supports sending messages. If you opened the standalone global panel from the Plugins menu, send a message in an active conversation to trigger renewal, or run `bin/agy-title-cli.mjs --cache-ls` in that session. The panel rechecks automatically, and **Recheck** checks on demand. If LS is unavailable but the local `conversation_summaries.db` is readable, the panel may still show a read-only snapshot. Missing, inaccessible, incompatible, and unreadable indexes are reported separately. The index uses Node's read-only SQLite API or the `sqlite3` executable when the built-in module is unavailable. Writing and restoring still require a connection.
+The **Connect to edit titles** button appears only in conversation views where the host supports sending messages. If you opened the standalone global panel from the Plugins menu, send a message in an active conversation to trigger renewal, or run `node bin/agy-title-cli.mjs --cache-ls` in that session. The panel rechecks automatically, and **Recheck** checks on demand. If LS is unavailable but the local `conversation_summaries.db` is readable, the panel may still show a read-only snapshot. Missing, inaccessible, incompatible, and unreadable indexes are reported separately. The index uses Node's built-in read-only SQLite API. Use the latest Node 22 patch release for built-in SQLite. Older Node 22 releases that cannot load `node:sqlite` fall back to an installed `sqlite3` executable. Writing and restoring still require a connection.
 
 </details>
 
@@ -141,7 +162,7 @@ The **Connect to edit titles** button appears only in conversation views where t
 
 **A good fit** if you open many coding conversations in Antigravity, want to find them later, and prefer to review batch changes yourself.
 
-**Not a good fit** if you need native Windows support or a standalone manager for all chat histories. If you do not want relevant messages sent to a selected background model, use the default mode and local-rule preview instead.
+**Not a good fit** if you need a standalone manager for all chat histories. If you do not want relevant messages sent to a selected background model, use the default mode and local-rule preview instead.
 
 ## FAQ
 
@@ -153,9 +174,9 @@ The **Connect to edit titles** button appears only in conversation views where t
 
 **Does history organization change titles immediately?** No. Preview, select, then apply. The preview covers up to 50 recent top-level conversations. Undoing the latest batch protects later edits and locks.
 
-**What if the panel is disconnected?** Use **Connect to edit titles** in a conversation view that supports sending messages. From the standalone Plugins panel, return to an active conversation and send a message or run `bin/agy-title-cli.mjs --cache-ls` there.
+**What if the panel is disconnected?** Use **Connect to edit titles** in a conversation view that supports sending messages. From the standalone Plugins panel, return to an active conversation and send a message or run `node bin/agy-title-cli.mjs --cache-ls` there.
 
-**Does uninstall delete conversations and settings?** By default it removes the plugin and keeps settings, rollback records, and cached credentials. `--purge-data` removes the standard plugin data directories listed above, not the Antigravity conversation database.
+**Does uninstall delete conversations and settings?** By default it removes the plugin and keeps settings, rollback records, and cached credentials. `--purge-data` / `-PurgeData` removes the standard plugin data directories listed above, not the Antigravity conversation database.
 
 **Where can I report a problem?** Open an [issue](https://github.com/Daytimeflow/agy-session-title/issues) with your OS, Node version, and sanitized error details. Do not upload keys or bridge caches.
 

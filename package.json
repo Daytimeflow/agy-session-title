@@ -1,6 +1,6 @@
 {
   "name": "agy-session-title",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "DSH-style structured session titling plugin for Antigravity with zero-config and background modes, user-edit lock, dynamic retitling toggles, and MCP App preview UI.",
   "type": "module",
   "private": true,
@@ -15,7 +15,7 @@
     "build:ui": "node scripts/build-ui.mjs",
     "build:server": "node scripts/build-server.mjs",
     "build": "npm run build:ui && npm run build:server",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
     "package:release": "node scripts/package-release.mjs"
   },
   "dependencies": {

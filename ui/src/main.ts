@@ -27,7 +27,7 @@ type Settings = {
 type Dashboard = {
   conversations: Row[];
   ls: {
-    connected: boolean; code?: string; message?: string;
+    connected: boolean; code?: string; message?: string; repairCommand?: string;
     indexStatus?: 'ok' | 'missing' | 'permission_denied' | 'incompatible' | 'unreadable';
     indexError?: string;
   };
@@ -823,7 +823,8 @@ function reconcilePreview(conversations: Row[]) {
   }
 }
 get('authorize').addEventListener('click', () => perform(async () => {
-  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: t('authorizePrompt') }] });
+  const command = data?.ls.repairCommand ?? 'node "<pluginRoot>/bin/agy-title-cli.mjs" --cache-ls';
+  const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: t('authorizePrompt', { command }) }] });
   if (result.isError) throw new ToolError({ diagnostic: 'authorizeFailed' });
   notice(msg('authorizeRequested'));
 }));

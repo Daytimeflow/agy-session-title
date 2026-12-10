@@ -184,7 +184,7 @@ test('Stop forwards a historical retitle with the live-only switch off', { timeo
   assert.deepEqual(JSON.parse(readFileSync(f.marker)), { guard: '1', event: payload, args: [] });
 });
 
-test('the registered shell hook acknowledges Stop without waiting for Node startup', { timeout: 5000 }, async t => {
+test('the POSIX compatibility hook acknowledges Stop without waiting for Node startup', { timeout: 5000, skip: process.platform === 'win32' }, async t => {
   const f = fixture(t, { mode: 'background' });
   const plugin = join(f.data, 'plugin');
   const dist = join(plugin, 'dist');

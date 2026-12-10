@@ -3,14 +3,14 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "bash ./bin/session-title-pre.sh",
+        "command": "node ./bin/session-title-hook.mjs --pre",
         "timeout": 5
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "bash ./bin/session-title-stop.sh",
+        "command": "node ./bin/session-title-hook.mjs",
         "timeout": 15
       }
     ]

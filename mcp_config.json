@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "title": {
-      "command": "bash",
-      "args": ["${PLUGIN_ROOT}/bin/session-title-mcp.sh", "--data-dir=${PLUGIN_DATA}"]
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/bin/session-title-mcp.mjs", "--data-dir=${PLUGIN_DATA}"]
     }
   }
 }

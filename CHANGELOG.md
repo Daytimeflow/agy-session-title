@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-10
+
+- Added native Windows 10/11 launch and installation alongside macOS and Linux. MCP and hooks start with Node, with Node 22+ discovery for older bootstrap runtimes and the existing POSIX launchers available for manual use.
+- Kept Stop asynchronous. Windows child processes use hidden windows and Codex/DSH prompts still go over stdin. Local provider discovery understands Windows PATH, PATHEXT, native executables, and common npm launchers.
+- Added host-specific bridge commands for path quoting and the active data directory. Windows supports read-only history through built-in SQLite and retries transient file contention during atomic updates.
+- Added PowerShell 5.1/7 install and uninstall scripts, junction fallback, protected source directories, and opt-in data removal. Both release formats include the native launchers and installers.
+- Expanded cross-platform tests for launch, quoting, provider discovery, installation, and packaging. Updated both READMEs and added the Awesome Antigravity Plugins badge.
+
 ## [0.3.2] - 2026-12-09
 
 - Fixed first-time background naming when Antigravity adds its own title during model generation. The plugin records the host title for restoration and preserves current annotations, manual edits, and competing formatted titles.

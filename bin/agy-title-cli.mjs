@@ -1,3 +1,7 @@
 #!/usr/bin/env node
-import { runCli } from '../dist/cli.mjs';
-await runCli();
+import { relaunchOnSupportedNode } from './node-runtime.mjs';
+
+if (!relaunchOnSupportedNode(import.meta.url)) {
+  const { runCli } = await import('../dist/cli.mjs');
+  await runCli();
+}

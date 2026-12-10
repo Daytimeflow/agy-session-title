@@ -3,7 +3,8 @@ import { promisify } from 'node:util';
 import { tmpdir, homedir } from 'node:os';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { accessSync, closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, extname, join, posix, win32 } from 'node:path';
+import { pathEntries, withPath } from '../../bin/node-runtime.mjs';
 import { API_PROVIDER_KINDS, endpointScope, isApiProviderKind, isLoopbackHost, parseSettingsPatch, PluginError } from './store.mjs';
 import { assembleSessionTitle, buildDynamicRetitlePrompt, buildFirstPrompt, classifyHeuristic, parseTypeAndTheme } from './title-engine.mjs';
 
@@ -133,25 +134,83 @@ export function resolveAgyCliModel(value = '', effort = '') {
   return `${family}-${resolved}`;
 }
 
-function searchPath(env) {
-  return [...new Set([...(env.PATH || '').split(delimiter).filter(dir => dir.startsWith('/')), '/opt/homebrew/bin', '/usr/local/bin',
-    ...(env.HOME ? [join(env.HOME, '.local/bin')] : [])])].join(delimiter);
+export function providerSearchDirs(env, platform = process.platform) {
+  const windows = platform === 'win32';
+  const path = windows ? win32 : posix;
+  const home = windows ? env.USERPROFILE || env.HOME : env.HOME;
+  const under = (base, ...parts) => base ? path.join(base, ...parts) : '';
+  const locations = windows ? [
+    under(env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+    under(env.LOCALAPPDATA, 'Programs', 'Antigravity', 'resources', 'app', 'bin'),
+    under(env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin'),
+    under(env.LOCALAPPDATA, 'Programs', 'Antigravity'),
+    under(env.ProgramFiles, 'Antigravity', 'resources', 'app', 'bin'),
+    under(env.APPDATA, 'npm'),
+  ] : ['/opt/homebrew/bin', '/usr/local/bin'];
+  const value = env.PATH ?? (windows ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : '');
+  const localBin = under(home, '.local', 'bin');
+  const fallback = windows ? [localBin, ...locations] : [...locations, localBin];
+  return [...new Set([...pathEntries(value, platform), ...fallback.filter(dir => path.isAbsolute(dir))])];
 }
-function executable(name, path) {
-  for (const dir of path.split(delimiter)) {
-    if (!dir.startsWith('/')) continue;
-    const candidate = join(dir, name);
-    try { accessSync(candidate, constants.X_OK); if (statSync(candidate).isFile()) return candidate; } catch { /* continue */ }
+
+function isExecutable(candidate) {
+  try {
+    accessSync(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    return statSync(candidate).isFile();
+  } catch { return false; }
+}
+
+export function findProviderExecutable(name, dirs, env, platform = process.platform, isFile = isExecutable) {
+  const windows = platform === 'win32';
+  const path = windows ? win32 : posix;
+  const extensions = windows ? [...new Set([
+    ...(env.PATHEXT || '').toLowerCase().split(';').filter(ext => ['.exe', '.cmd', '.bat'].includes(ext)),
+    '.exe', '.cmd', '.bat',
+  ])] : [''];
+  for (const dir of dirs) {
+    for (const ext of extensions) {
+      const candidate = path.join(dir, name + ext);
+      if (isFile(candidate)) return candidate;
+    }
   }
 }
+
+export function providerInvocation(file, args, env, { allowBatch = true, platform = process.platform } = {}) {
+  if (platform !== 'win32' || !/^\.(?:cmd|bat)$/i.test(extname(file))) return [file, args];
+
+  // npm/cmd-shim uses %dp0% and older launchers may use %~dp0.
+  // Resolve quoted, local script/executable targets to avoid cmd interpretation.
+  const path = win32;
+  if (statSync(file).size <= 32 * 1024) {
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/"(?:%dp0%|%~dp0)[\\/]?([^"%\r\n]+\.(?:[cm]?js|exe))"\s+%\*/gi)) {
+      const target = path.resolve(path.dirname(file), match[1]);
+      if (!isExecutable(target)) continue;
+      return /\.exe$/i.test(target) ? [target, args] : [process.execPath, [target, ...args]];
+    }
+  }
+
+  // A generic batch file may expand %* again. Accept only arguments that remain
+  // literal after both parses. User prompts are never passed to this shell.
+  if (!allowBatch || /["%!?^\r\n]/.test(file) || args.some(arg => !/^[\w .:/\\-]+$/.test(arg))) {
+    throw providerIssue('PROVIDER_UNCONFIGURED', 'Use a native CLI executable or an npm launcher for this provider.', 'providerNativeCliRequired');
+  }
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || process.env.SystemRoot;
+  if (!systemRoot || !path.isAbsolute(systemRoot)) throw new PluginError('PROVIDER_UNCONFIGURED', 'Windows SystemRoot is unavailable.');
+  const command = [file, ...args].map(arg => '"' + arg + '"').join(' ');
+  return [path.join(systemRoot, 'System32', 'cmd.exe'), ['/d', '/s', '/v:off', '/c', '"' + command + '"'], { windowsVerbatimArguments: true }];
+}
+
 export async function discoverProviderCatalog({ env = process.env, probeAgyModels = false } = {}) {
-  const path = searchPath(env);
-  const agy = executable('agy', path);
+  const dirs = providerSearchDirs(env);
+  const agy = findProviderExecutable('agy', dirs, env);
   let agyModels = PROVIDER_PRESETS.agyModels;
   if (agy && probeAgyModels) {
     agyModels = await (async () => {
       try {
-        const { stdout } = await run(agy, ['models'], { env: { ...env, PATH: path }, timeout: 12000, maxBuffer: 65536, windowsHide: true });
+        const [command, args, options] = providerInvocation(agy, ['models'], env);
+        const { stdout } = await run(command, args, { ...options, env: withPath(env, dirs.join(delimiter)),
+          timeout: 12000, maxBuffer: 65536, windowsHide: true });
         const parsed = stdout.split(/\r?\n/).flatMap(line => {
           const [id, label, ...rest] = line.split('\t');
           return id && label && !rest.length && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id.trim())
@@ -165,9 +224,9 @@ export async function discoverProviderCatalog({ env = process.env, probeAgyModel
   const codexModel = readCodexModel(env);
   return { providers: {
     'agy-cli': { installed: Boolean(agy), supportsModel: true, models: agyModels, efforts: PROVIDER_PRESETS.cliEfforts },
-    'codex-cli': { installed: Boolean(executable('codex', path)), supportsModel: true,
+    'codex-cli': { installed: Boolean(findProviderExecutable('codex', dirs, env)), supportsModel: true,
       models: withConfiguredModels(PROVIDER_PRESETS.codexModels, codexModel ? [model(codexModel)] : []), efforts: PROVIDER_PRESETS.cliEfforts },
-    'dsh-cli': { installed: Boolean(executable('dsh', path)), supportsModel: true,
+    'dsh-cli': { installed: Boolean(findProviderExecutable('dsh', dirs, env)), supportsModel: true,
       models: withConfiguredModels(PROVIDER_PRESETS.dshModels, dsh.models), efforts: PROVIDER_PRESETS.dshEfforts },
     ...Object.fromEntries(API_PROVIDER_KINDS.map(kind => [kind, { supportsModel: true, models: [], efforts: PROVIDER_PRESETS.apiEfforts }])),
   }, vendors: PROVIDER_PRESETS.vendors };
@@ -326,7 +385,8 @@ async function callProvider(store, provider, prompt, signal, apiKey) {
   const efforts = provider.kind === 'dsh-cli' ? PROVIDER_PRESETS.dshEfforts : isApiProviderKind(provider.kind) ? PROVIDER_PRESETS.apiEfforts : PROVIDER_PRESETS.cliEfforts;
   if (provider.effort && !efforts.some(item => item.id === provider.effort)) throw providerIssue('PROVIDER_UNCONFIGURED', 'The selected reasoning effort is not supported by this provider.', 'providerEffortUnsupported');
   if (isApiProviderKind(provider.kind)) return callApiProvider(store, provider, prompt, signal, apiKey);
-  const env = { ...process.env, PATH: searchPath(process.env), AGY_SESSION_TITLE_HOOK: '1' };
+  const dirs = providerSearchDirs(process.env);
+  const env = { ...withPath(process.env, dirs.join(delimiter)), AGY_SESSION_TITLE_HOOK: '1' };
   delete env.ANTIGRAVITY_CSRF_TOKEN;
   delete env.ANTIGRAVITY_LS_ADDRESS;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
@@ -358,7 +418,10 @@ async function callProvider(store, provider, prompt, signal, apiKey) {
       }
       args.push('--permission-mode', 'read-only', '-');
     } else throw new PluginError('PROVIDER_UNCONFIGURED', 'Choose a model provider.');
-    const childRun = run(command, args, { cwd, env, signal, maxBuffer: 65536, windowsHide: true });
+    const file = findProviderExecutable(command, dirs, env);
+    if (!file) throw new PluginError('PROVIDER_UNCONFIGURED', 'The selected CLI was not found. Install it or add it to PATH.');
+    const [executable, argv, options] = providerInvocation(file, args, env, { allowBatch: command !== 'agy' });
+    const childRun = run(executable, argv, { ...options, cwd, env, signal, maxBuffer: 65536, windowsHide: true });
     if (command === 'codex' || command === 'dsh') {
       // A CLI that exits early can close the input pipe before consuming the prompt.
       // The execFile result still reports the exit, timeout, and launch errors.

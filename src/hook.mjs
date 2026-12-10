@@ -9,6 +9,7 @@ import { readStopInput } from './stop-input.mjs';
 function launch(entry, args = [], input) {
   const child = spawn(process.execPath, [fileURLToPath(new URL(entry, import.meta.url)), ...args], {
     detached: true,
+    windowsHide: true,
     stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'],
     env: { ...process.env, AGY_SESSION_TITLE_HOOK: '1' },
   });
@@ -76,16 +77,18 @@ async function onPre(store, dir, hasHostBridge) {
   return bridge?.response;
 }
 
-if (isMain(import.meta.url)) {
+export async function runHook(pre = process.argv[2] === '--pre') {
   let result;
   try {
     const { AGY_SESSION_TITLE_HOOK, PLUGIN_DATA: dir, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN } = process.env;
     if (AGY_SESSION_TITLE_HOOK !== '1' && dir) {
       const store = createStore(dir);
       const hasHostBridge = Boolean(ANTIGRAVITY_LS_ADDRESS && ANTIGRAVITY_CSRF_TOKEN);
-      if (process.argv[2] === '--pre') result = await onPre(store, dir, hasHostBridge);
+      if (pre) result = await onPre(store, dir, hasHostBridge);
       else await onStop(store, hasHostBridge);
     }
   } catch { /* Hooks always allow the host to proceed. */ }
-  process.stdout.write(JSON.stringify(result ?? {}) + '\n');
+  return result;
 }
+
+if (isMain(import.meta.url)) process.stdout.write(JSON.stringify(await runHook() ?? {}) + '\n');

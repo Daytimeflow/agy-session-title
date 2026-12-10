@@ -4,8 +4,9 @@
 
 | Version | Security updates |
 | --- | --- |
+| `0.4.x` | Supported |
 | `0.3.x` | Supported |
-| `< 0.3.0` | Upgrade to a supported `0.3.x` release |
+| `< 0.3.0` | Upgrade to a supported release |
 
 ## Reporting a Vulnerability
 
@@ -17,5 +18,5 @@ Include the affected plugin version, OS, impact, and reproduction steps using sy
 
 - The hooks and MCP server run with the permissions of the OS user running Antigravity. The plugin reads local conversation data accessible to that user, opens the conversation summaries database read-only, and writes its own settings and title history in the plugin data directory.
 - Title changes require an authenticated connection to the Antigravity language server. The adapter accepts HTTPS and loopback HTTP. Cached language-server credentials in `ls_bridge.json` expire after at most seven days.
-- The plugin stores `ls_bridge.json` and `secrets.json` with file mode `0600`. Saved model API keys are scoped to their configured endpoint.
+- The plugin stores `ls_bridge.json` and `secrets.json` with file mode `0600` on macOS/Linux. On Windows, these files inherit the plugin data directory ACL. Saved model API keys are scoped to their configured endpoint.
 - The default mode uses the current Antigravity assistant. When background generation or model-assisted preview is selected, relevant conversation excerpts go to the selected model through its CLI or API.
