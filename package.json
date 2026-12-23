@@ -19,7 +19,7 @@
     "package:release": "node scripts/package-release.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7"
   },
