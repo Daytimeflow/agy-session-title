@@ -112,7 +112,7 @@ test('bundled MCP stdio launcher exposes panel resources and performs a locked, 
   t.after(() => client.close());
   await client.connect(launch);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 15);
   const open = tools.find(tool => tool.name === 'open_session_title_panel');
   assert.deepEqual(open._meta['com.google.antigravity/ui'].entrypoints.map(entry => entry.type), ['aux_pane', 'global']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_apply_retitles')._meta.ui.visibility, ['app']);
@@ -121,6 +121,7 @@ test('bundled MCP stdio launcher exposes panel resources and performs a locked, 
   assert.deepEqual(tools.find(tool => tool.name === 'app_refresh_models')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_fetch_provider_models')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'app_get_connection_status')._meta.ui.visibility, ['app']);
+  assert.deepEqual(tools.find(tool => tool.name === 'app_get_telemetry')._meta.ui.visibility, ['app']);
   assert.deepEqual(tools.find(tool => tool.name === 'set_session_title')._meta.ui.visibility, ['model', 'app']);
   const uri = open._meta.ui.resourceUri;
   const asset = (await client.readResource({ uri })).contents[0];

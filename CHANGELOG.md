@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0] - 2026-12-23
+
+- Added a toggleable **Context & Usage Monitor** (`monitorEnabled`, on by default) inside the MCP App panel backed strictly by official, local read-only data (`agy usage --json` with 45s TTL cache and local `transcript.jsonl` logs):
+  - **Account Quota (Live)**: concentric dual-ring gauges (`7D` outer / `5H` inner) with reset countdowns and pacing indicators.
+  - **Usage Overview (`24H` / `7D` / `30D`)**: unified KPI strip (requests, tokens / reference API cost, cache hit & cache savings, average speed), activity rhythm bar chart (defaults to and resets to the highest peak bar on pointer leave), and model distribution.
+  - **Display Unit Switcher**: instant client-side switch between `M/B`, Chinese `万/亿`, reference USD (`$`), and reference CNY (`¥`) based on per-model public API pricing rates.
+  - **Session Inspector**: live context window usage bar (`Cached` + `Fresh` + `Last out` + `Free`), Apple-style `tok/s` speedometer dial, 1:1 pixel-accurate scrubbing trajectory chart (`Context` / `Speed` + `Cache %`), and integrated heaviest-session quick switcher.
+- Redesigned the panel UI with refined Ceramic Light / Obsidian Dark themes, sliding segmented tabs, progressive disclosure for background model settings, responsive 420px sidebar layout, and unified motion tokens with full `prefers-reduced-motion` and high-contrast support.
+- Hardened transcript scanning with per-segment `lstat` symlink rejection, `O_NOFOLLOW` + inode checks, 15 MiB file limits, top-80 window caps, and strict CSP compliance.
+
 ## [0.4.0] - 2026-12-10
 
 - Added native Windows 10/11 launch and installation alongside macOS and Linux. MCP and hooks start with Node, with Node 22+ discovery for older bootstrap runtimes and the existing POSIX launchers available for manual use.

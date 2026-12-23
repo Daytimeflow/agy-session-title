@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="80" alt="Session Title logo"><br>
 </p>
 <h1 align="center">Session Title</h1>
-<p align="center">零配置为 Antigravity 对话起名，手动改名自动锁定。<br>历史会话支持批量预览、应用和撤销。</p>
+<p align="center">零配置为 Antigravity 对话起名，手动改名自动锁定，历史会话支持批量预览与撤销。<br>内置可开关的账户配额双环、上下文占用、生成速率（<code>tok/s</code>）与多单位用量监控。</p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
   <a href="https://github.com/Daytimeflow/agy-session-title/releases"><img src="https://img.shields.io/github/v/release/Daytimeflow/agy-session-title?style=flat-square&amp;label=Release" alt="Release"></a>
@@ -13,7 +13,7 @@
 
 [![Mentioned in Awesome Antigravity Plugins](https://img.shields.io/badge/Awesome-Antigravity%20Plugins-6366f1?style=flat-square&logo=google&logoColor=white)](https://github.com/biTQ-m/awesome-antigravity-plugins)
 
-<p align="center"><a href="#它解决什么问题">解决什么问题</a> · <a href="#怎么装最省事的办法">怎么装</a> · <a href="#两种命名模式与核心能力">核心能力</a> · <a href="#适合谁--不适合谁">适合 / 不适合</a> · <a href="#常见问题">常见问题</a> · <a href="#-关于">关于</a></p>
+<p align="center"><a href="#它解决什么问题">解决什么问题</a> · <a href="#怎么装最省事的办法">怎么装</a> · <a href="#上下文与用量监控">上下文与用量监控</a> · <a href="#两种命名模式与核心能力">核心能力</a> · <a href="#适合谁--不适合谁">适合 / 不适合</a> · <a href="#常见问题">常见问题</a> · <a href="#-关于">关于</a></p>
 <p align="center"><img src="assets/hero-promo-zh.png" alt="Session Title 整理前与自动命名后对比" width="100%"></p>
 
 ## 它解决什么问题？
@@ -25,6 +25,7 @@
 - **手改自动锁定**：检测已跟踪标题被手动修改后保护它；每个会话最多可逐步恢复之前的 5 个标题。
 - **中英双语面板**：默认跟随宿主语言，支持在顶栏一键切换简体中文和英文，会话标题语言保持原设置。
 - **历史批量整理**：先预览和选择，再应用；可以撤销上一次批量改名。
+- **上下文与用量监控（可开关）**：内置实时账户配额双环、24 小时 / 近 7 天 / 近 30 天用量总览（支持一键切换 `M/B`、`万/亿`、参考 `$ 美元`、`¥ 人民币`）、单会话上下文水位与真实生成速率（`tok/s`）。纯官方通道本地只读，不改宿主程序、不注入进程。
 
 ## 怎么装？（最省事的办法）
 
@@ -32,7 +33,7 @@
 
 ### 方式 A：下载 Release 压缩包（推荐）
 
-从 [v0.4.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.4.0) 下载 `agy-session-title-v0.4.0.zip` 或 `agy-session-title-v0.4.0.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
+从 [v0.5.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.5.0) 下载 `agy-session-title-v0.5.0.zip` 或 `agy-session-title-v0.5.0.tar.gz` 及对应的 `.sha256`，校验后解压，在解压目录运行：
 
 ```sh
 ./scripts/install.sh
@@ -111,10 +112,20 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.4.0.zip --strict
+agy plugin validate release/agy-session-title-v0.5.0.zip --strict
 ```
 
 </details>
+
+## 上下文与用量监控
+
+打开面板顶部的「**上下文与用量**」标签即可使用（不需要时可在「策略与开关」里随时关闭）。界面按由全局到细节分成三层：
+
+1. **账户配额（实时）**：通过本机 `agy usage --json` 读取 7 天（外环）与 5 小时（内环）余量、消耗节奏评估和重置倒计时，不受下方时间窗口影响。
+2. **用量总览（`24 小时` / `近 7 天` / `近 30 天`）**：右上角提供 4 档单位切换（`M/B`、`万/亿`、`$ 美元`、`¥ 人民币`），统一展示请求数、总 Token 或公开 API 参考等效费用（同步算清缓存省了多少钱）、自动高亮峰值的活跃节奏柱图，以及各模型用量分布。
+3. **单会话洞察**：查看任意会话的上下文构成（缓存命中 / 新增输入 / 末步输出 / 剩余窗口）、`tok/s` 速率仪表盘、支持跟手拖动的逐轮走势曲线（可切上下文或速率），并可在卡片底部的高上下文排行里一键切换会话。
+
+<p align="center"><img src="assets/monitor-panel-zh.png" alt="Session Title 上下文与用量监控界面截图，展示账户配额双环、多单位用量总览与单会话洞察" width="92%"></p>
 
 ## 两种命名模式与核心能力
 
@@ -129,6 +140,7 @@ agy plugin validate release/agy-session-title-v0.4.0.zip --strict
 | `dynamicRetitle` | 关 | 已跟踪会话主题明显变化时重新判断标题。 |
 | `dynamicHistoryRetitle` | 关 | 允许续聊旧会话时自动补名或改名，也允许已跟踪历史会话继续改名；手动历史预览与它独立，仍需 `enabled` 开启。 |
 | `lockUserEditedTitle` | 开 | 检测已跟踪标题被手动替换后锁定。 |
+| `monitorEnabled` | 开 | 控制「上下文与用量」标签显隐；关闭后不扫描本地日志，也不执行 `agy usage`。 |
 | `locale` | `auto` | 中文或日文消息用中文标签，英文或俄文用英文标签；可指定 `zh` / `en`。主题跟随消息语言。 |
 | `maxBytes` | `80` | 整个标题的 UTF-8 字节上限，可设 24–80。 |
 
@@ -158,6 +170,8 @@ agy plugin validate release/agy-session-title-v0.4.0.zip --strict
 
 「一键连接写入」仅在宿主支持发送消息的对话视图中显示。从 Plugins 菜单打开独立全局面板时，可回到活动对话发一条消息触发自动续桥，或在该会话运行 `node bin/agy-title-cli.mjs --cache-ls`。面板会自动重检，也可点击「重新检测」。LS 不通时，若本地 `conversation_summaries.db` 可读，面板仍可能展示只读快照；索引缺失、无权限、不兼容或不可读会分别提示。历史索引用 Node 内置只读 SQLite。建议使用最新的 Node 22 补丁版本，早期 Node 22 若无法加载 `node:sqlite`，则尝试外部 `sqlite3`。写入和恢复仍需连接。
 
+可选的「上下文与用量监控」仅在本地只读扫描 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`（逐级 `lstat` 与 `O_NOFOLLOW` 拒绝软链，单文件上限 15 MiB、窗口扫描上限 80 条会话），并通过本机 `agy usage --json` 读取账户余量（45 秒缓存）。不修改 Antigravity 程序文件、不开启调试端口注入、不向任何外部服务器上报遥测。切换 `$ 美元` / `¥ 人民币` 显示的金额按各模型公开 API 参考单价本地估算，仅作消耗与缓存节省参考，并非实际订阅账单。
+
 </details>
 
 ## 适合谁 / 不适合谁
@@ -179,6 +193,10 @@ agy plugin validate release/agy-session-title-v0.4.0.zip --strict
 **面板显示断连怎么办？** 在支持发送消息的对话视图点击「一键连接写入」。如果使用 Plugins 菜单中的独立全局面板，回到活动对话发一条消息，或在该会话运行 `node bin/agy-title-cli.mjs --cache-ls`。
 
 **卸载会删对话和设置吗？** 默认删除插件并保留设置、回退记录和缓存凭据；`--purge-data` 或 `-PurgeData` 删除上面列出的标准插件数据目录，不删除 Antigravity 对话数据库。
+
+**切换美元 / 人民币后显示的费用是真实账单吗？** 不是。它按各模型家族公开 API 参考单价（新增输入、缓存命中、输出）在本地换算，用来直观感受消耗量级和 prompt cache 省下的等效费用，实际扣费仍以你的 Antigravity 订阅和账户配额为准。
+
+**不需要监控功能可以关掉吗？** 可以。在「策略与开关」关闭「上下文与用量监控」，标签页会立刻隐藏，且后台不再扫描日志或调用 `agy usage`。
 
 **遇到问题去哪反馈？** 请在 [Issues](https://github.com/Daytimeflow/agy-session-title/issues) 提供系统、Node 版本和脱敏后的错误信息，不要上传密钥或桥接缓存。
 

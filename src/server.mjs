@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { createAgyAdapter, isBridgeIssue, localDataRoot } from './core/agy-adapter.mjs';
 import { createStore, dataDirectory, errorDetails, providerSchema, settingsPatch } from './core/store.mjs';
 import { createTitleService } from './core/title-service.mjs';
+import { createTelemetryService } from './core/telemetry.mjs';
 import { TYPES } from './core/title-engine.mjs';
 import packageInfo from '../package.json' with { type: 'json' };
 
@@ -32,9 +33,10 @@ function result(value, isError = false) {
   };
 }
 
-export function createMcpServer({ store, adapter, env = process.env, dir = dataDirectory(env), htmlUrl = new URL('./app.html', import.meta.url) }) {
+export function createMcpServer({ store, adapter, env = process.env, dir = dataDirectory(env), localRoot = localDataRoot(env, dir), htmlUrl = new URL('./app.html', import.meta.url) }) {
   const server = new McpServer({ name: 'agy-session-title', version: packageInfo.version });
   const service = createTitleService({ store, adapter, env });
+  const telemetry = createTelemetryService({ store, adapter, env, localRoot });
   const both = ['model', 'app'];
   const appOnly = ['app'];
 
@@ -106,6 +108,9 @@ export function createMcpServer({ store, adapter, env = process.env, dir = dataD
     appOnly, service.applyRetitles);
   tool('app_rollback_batch', 'Undo last batch', 'Restore titles from the latest batch while protecting later user edits.', {},
     appOnly, service.rollbackBatch);
+  tool('app_get_telemetry', 'Context & usage telemetry', 'Read local account quota rings, active session context health, cache hit rate, model share, and activity telemetry.',
+    { window: z.enum(['24h', '7d', '30d']).optional(), conversationId: id.optional(), refreshQuota: z.boolean().optional() },
+    appOnly, telemetry.getTelemetry);
 
   registerAppResource(server, 'Session Title', APP_URI, { mimeType: RESOURCE_MIME_TYPE, _meta: { ui: { csp: {} } } },
     async () => ({ contents: [{ uri: APP_URI, mimeType: RESOURCE_MIME_TYPE, text: await readFile(htmlUrl, 'utf8') }] }));

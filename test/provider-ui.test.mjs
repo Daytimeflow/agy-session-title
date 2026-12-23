@@ -918,8 +918,9 @@ async function languagePanel(navigator, storage) {
 test('a non-Chinese navigator.language renders the UI in English by default', async () => {
   const { context, nodes, copy } = await languagePanel({ language: 'en-US' });
   assert.equal(context.document.documentElement.lang, 'en');
-  assert.equal(nodes['tab-policy'].textContent, 'Policy & Switches');
+  assert.equal(copy('policyTab'), 'Policy & Switches');
   assert.equal(copy('historyTab'), 'History Cleanup');
+  assert.equal(copy('monitorTab'), 'Context & Usage');
   assert.equal(copy('connectionLoading'), 'Connecting…');
   assert.equal(nodes['ui-language-label'].textContent, '中文');
   assert.equal(nodes['preview-type-tag'].textContent, '🎨 Design｜');
@@ -929,8 +930,9 @@ test('a Chinese navigator.language renders the UI in Simplified Chinese by defau
   const blocked = { getItem() { throw new Error('storage blocked'); }, setItem() { throw new Error('storage blocked'); } };
   const { context, nodes, copy } = await languagePanel({ language: 'zh-CN' }, blocked);
   assert.equal(context.document.documentElement.lang, 'zh-CN');
-  assert.equal(nodes['tab-policy'].textContent, '策略与开关');
+  assert.equal(copy('policyTab'), '策略与开关');
   assert.equal(copy('historyTab'), '整理历史会话');
+  assert.equal(copy('monitorTab'), '上下文与用量');
   assert.equal(copy('connectionLoading'), '正在连接');
   assert.equal(nodes['ui-language-label'].textContent, 'EN');
   assert.equal(nodes['preview-type-tag'].textContent, '🎨 设计｜');
@@ -1017,4 +1019,76 @@ test('switching language repaints each structured connection and local index dia
     assert.equal(cell.textContent, nodes['index-diagnosis'].textContent);
     nodes['ui-language'].listeners.click();
   }
+});
+
+test('provider panel disclosure masks plaintext keys, moves trapped focus on collapse, and guards step 3 when disconnected', async () => {
+  const source = await readFile(new URL('../ui/src/main.ts', import.meta.url), 'utf8');
+  const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const snippet = [
+    part('function updateControls(', 'async function perform('),
+    part('function providerInput(', 'function renderModels('),
+    part('let providerPanelExpanded =', 'async function start('),
+  ].join('\n');
+  const { code } = await transform(snippet, { loader: 'ts', format: 'cjs' });
+  const stepItems = ['1', '2', '3'].map(index => ({
+    dataset: { stepIndex: index }, attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+  }));
+  const stepStrip = { dataset: {}, querySelectorAll: () => stepItems };
+  const previewClasses = new Set();
+  const previewButton = { classList: { toggle: (name, on) => on ? previewClasses.add(name) : previewClasses.delete(name) } };
+  const keyInput = { value: 'secret-key', type: 'text' };
+  const toggleBtn = { attributes: {}, focused: false, setAttribute(k, v) { this.attributes[k] = v; }, focus() { this.focused = true; }, addEventListener(e, fn) { this.click = fn; } };
+  const collapse = { inert: false, attributes: {}, contains: el => el === keyInput, setAttribute(k, v) { this.attributes[k] = v; } };
+  const nodes = {
+    provider: { dataset: {} },
+    'toggle-provider-panel': toggleBtn,
+    'toggle-provider-label': {},
+    'provider-collapse': collapse,
+    'toggle-key-visibility': { attributes: {}, setAttribute(k, v) { this.attributes[k] = v; } },
+    'step-strip': stepStrip,
+    preview: previewButton,
+    'history-disabled': {},
+    refresh: {},
+    authorize: { setAttribute() {} },
+    recheck: { setAttribute() {} },
+    apply: {},
+    'save-and-enable': { hidden: true, classList: { toggle() {} } },
+  };
+  const context = {
+    document: { activeElement: keyInput },
+    get: id => nodes[id],
+    providerForm: { elements: { namedItem: name => name === 'apiKey' ? keyInput : { value: '' } }, querySelector: () => ({ classList: { toggle() {} } }) },
+    busy: false, switches: {}, enabled: {}, providerFields: {}, options: {}, applyButton: {}, undoButton: { dataset: {} },
+    previewUsesModel: {}, selectAll: {}, filter: { value: 'unformatted' }, rollbackArmed: false, armedBatchId: undefined,
+    rows: { querySelectorAll: () => [] }, historyEnabled: () => true,
+    data: { settings: { mode: 'background', enabled: true }, ls: { connected: false }, lastBatch: null },
+    preview: [{ conversationId: 'a', title: 'old' }],
+    selectedItems: () => [{ conversationId: 'a', title: 'new' }],
+  };
+  runPanelSnippet(code, context);
+  // Disconnected with selected items stays on step 2 and keeps preview primary
+  context.updateControls();
+  assert.equal(stepStrip.dataset.step, '2');
+  assert.equal(stepItems[1].attributes['aria-current'], 'step');
+  assert.equal(previewClasses.has('is-secondary'), false);
+  // Connected with selected items advances to step 3 and demotes preview
+  context.data.ls.connected = true;
+  context.updateControls();
+  assert.equal(stepStrip.dataset.step, '3');
+  assert.equal(stepItems[2].attributes['aria-current'], 'step');
+  assert.equal(previewClasses.has('is-secondary'), true);
+  // Expand then collapse masks plaintext key and moves focus back to toggle button
+  context.setProviderExpanded(true, true);
+  assert.equal(collapse.inert, false);
+  keyInput.type = 'text';
+  context.setProviderExpanded(false, true);
+  assert.equal(collapse.inert, true);
+  assert.equal(keyInput.type, 'password');
+  assert.equal(keyInput.value, 'secret-key');
+  assert.equal(toggleBtn.focused, true);
+  // Subsequent sync does not fight user's manual collapse
+  context.syncProviderDisclosure(true);
+  assert.equal(collapse.inert, true);
 });

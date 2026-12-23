@@ -12,33 +12,38 @@
   <main>
     <header class="app-header">
       <div class="brand">
-        <svg class="brand-mark" aria-hidden="true" viewBox="0 0 128 128" width="22" height="22">
-          <rect x="13" y="13" width="102" height="102" rx="25" fill="#172647" stroke="#8da8f8" stroke-width="2"/>
-          <path d="M37 48h54M64 48v37m-11 0h22M37 48v8m54-8v8" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
-          <path d="M88 68l4 8 8 4-8 4-4 8-4-8-8-4 8-4z" fill="#a8c1ff"/>
+        <svg class="brand-mark" aria-hidden="true" viewBox="0 0 128 128" width="24" height="24">
+          <rect x="10" y="10" width="108" height="108" rx="28" fill="#182742" stroke="#7da2f8" stroke-opacity="0.55" stroke-width="2.5"/>
+          <path d="M36 47h56M64 47v38m-11 0h22M36 47v8m56-8v8" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+          <path d="M89 67l4 8 8 4-8 4-4 8-4-8-8-4 8-4z" fill="#9bc0ff"/>
         </svg>
-        <h1 data-i18n="brand">Session Title</h1>
+        <div class="brand-heading">
+          <h1 data-i18n="brand">Session Title</h1>
+          <span class="status status-compact" id="connection" data-i18n="connectionLoading">Connecting…</span>
+        </div>
       </div>
-      <div class="actions">
-        <span class="status" id="connection" data-i18n="connectionLoading">Connecting…</span>
+      <div class="actions header-controls">
         <label class="inline switch-label"><span data-i18n="enabled">Enable plugin</span> <input id="enabled" type="checkbox" switch name="enabled" disabled></label>
         <button id="ui-language" class="language-toggle" type="button" aria-label="Switch interface to Simplified Chinese" data-i18n-aria="languageSwitch"><span id="ui-language-label" lang="zh-CN" data-i18n="languageTarget">中文</span></button>
       </div>
     </header>
+    <nav class="views-shell" aria-label="Panel views" data-i18n-aria="panelViews">
+      <div class="views" role="tablist" aria-label="Panel views" data-i18n-aria="panelViews">
+        <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0"><span class="tab-label-full" data-i18n="policyTab">Policy &amp; Switches</span><span class="tab-label-short" aria-hidden="true" data-i18n="policyTabShort">Policy</span></button>
+        <button type="button" id="tab-history" role="tab" data-view="history" aria-controls="history" aria-selected="false" tabindex="-1"><span class="tab-label-full" data-i18n="historyTab">History Cleanup</span><span class="tab-label-short" aria-hidden="true" data-i18n="historyTabShort">History</span> <span id="history-count" class="count-pill"></span></button>
+        <button type="button" id="tab-monitor" role="tab" data-view="monitor" aria-controls="monitor" aria-selected="false" tabindex="-1"><span class="tab-label-full" data-i18n="monitorTab">Context &amp; Usage</span><span class="tab-label-short" aria-hidden="true" data-i18n="monitorTabShort">Monitor</span> <span id="monitor-pill" class="count-pill monitor-tab-pill"></span></button>
+      </div>
+    </nav>
     <div id="connection-detail" class="connection-banner" hidden>
       <div class="connection-copy" role="status" aria-atomic="true">
         <strong id="connection-reason"></strong>
         <p id="connection-repair" class="muted"></p>
         <p id="index-diagnosis" class="muted" hidden></p>
       </div>
-      <div class="actions">
+      <div class="actions connection-actions">
         <button id="authorize" class="primary" type="button" hidden data-i18n="connectToWrite">Connect to edit titles</button>
         <button id="recheck" type="button" data-i18n="recheck">Recheck</button>
       </div>
-    </div>
-    <div class="views" role="tablist" aria-label="Panel views" data-i18n-aria="panelViews">
-      <button type="button" id="tab-policy" role="tab" data-view="policy" aria-controls="policy" aria-selected="true" tabindex="0" data-i18n="policyTab">Policy &amp; Switches</button>
-      <button type="button" id="tab-history" role="tab" data-view="history" aria-controls="history" aria-selected="false" tabindex="-1"><span data-i18n="historyTab">History Cleanup</span> <span id="history-count" class="count-pill"></span></button>
     </div>
     <div class="feedback-region" role="status" aria-live="polite" aria-atomic="true">
       <p id="feedback" class="feedback" hidden></p>
@@ -47,7 +52,9 @@
       <fieldset id="switches" disabled>
         <legend class="sr-only" data-i18n="autoNaming">Automatic naming settings</legend>
         <section class="panel mode-panel">
-          <h2 data-i18n="namingMode">Naming mode</h2>
+          <div class="panel-header">
+            <h2 data-i18n="namingMode">Naming mode</h2>
+          </div>
           <div class="mode-grid">
             <label class="mode-card">
               <input type="radio" name="mode" value="zero-config">
@@ -59,88 +66,123 @@
             <label class="mode-card">
               <input type="radio" name="mode" value="background">
               <span class="mode-copy">
-                <strong data-i18n="backgroundMode">Use a separate model</strong>
+                <span class="mode-title"><strong data-i18n="backgroundMode">Use a separate model</strong></span>
                 <small data-i18n="backgroundHint">Names conversations in the background after a reply, without using an extra turn.</small>
               </span>
             </label>
           </div>
         </section>
         <section class="panel rules-card">
-          <h2 data-i18n="automation">Automation and format</h2>
-          <label class="setting"><span><strong data-i18n="nameNew">Name new conversations</strong><small data-i18n="nameNewHint">Generate a title after the first user message.</small></span><input type="checkbox" switch name="autoTitle"></label>
-          <label class="setting"><span><strong data-i18n="retitleOnTopic">Rename when the topic changes</strong><small data-i18n="retitleOnTopicHint">Keep the existing title for follow-ups on the same topic.</small></span><input type="checkbox" switch name="dynamicRetitle"></label>
-          <label class="setting"><span><strong data-i18n="retitleOld">Update titles when resuming older conversations</strong><small data-i18n="retitleOldHint">Add or update titles as you resume older conversations. Manual cleanup is separate.</small></span><input type="checkbox" switch name="dynamicHistoryRetitle"></label>
-          <label class="setting"><span><strong data-i18n="protectEdits">Protect manually edited titles</strong><small data-i18n="protectEditsHint">Lock the title when a manual edit is detected.</small></span><input type="checkbox" switch name="lockUserEditedTitle"></label>
+          <div class="panel-header">
+            <h2 data-i18n="automation">Automation and format</h2>
+          </div>
+          <div class="settings-list">
+            <label class="setting"><span><strong data-i18n="nameNew">Name new conversations</strong><small data-i18n="nameNewHint">Generate a title after the first user message.</small></span><input type="checkbox" switch name="autoTitle"></label>
+            <label class="setting"><span><strong data-i18n="retitleOnTopic">Rename when the topic changes</strong><small data-i18n="retitleOnTopicHint">Keep the existing title for follow-ups on the same topic.</small></span><input type="checkbox" switch name="dynamicRetitle"></label>
+            <label class="setting"><span><strong data-i18n="retitleOld">Update titles when resuming older conversations</strong><small data-i18n="retitleOldHint">Add or update titles as you resume older conversations. Manual cleanup is separate.</small></span><input type="checkbox" switch name="dynamicHistoryRetitle"></label>
+            <label class="setting"><span><strong data-i18n="protectEdits">Protect manually edited titles</strong><small data-i18n="protectEditsHint">Lock the title when a manual edit is detected.</small></span><input type="checkbox" switch name="lockUserEditedTitle"></label>
+            <label class="setting"><span><strong data-i18n="enableMonitor">Context &amp; usage monitor</strong><small data-i18n="enableMonitorHint">Show live quota rings, session context window, cache hit rate, and token analytics.</small></span><input type="checkbox" switch name="monitorEnabled"></label>
+          </div>
           <div class="format-block">
             <div class="fields format-fields">
               <label><span data-i18n="tagLanguage">Type label language</span><select name="locale"><option value="auto" data-i18n="followPrompt">Match the user's message</option><option value="zh" data-i18n="titleZh">Chinese</option><option value="en" data-i18n="titleEn">English</option></select></label>
               <label><span data-i18n="byteLimit">Title byte limit</span><input name="maxBytes" type="number" min="24" max="80" required></label>
             </div>
             <div id="title-format-preview" class="title-preview" role="status" aria-live="polite">
-              <span class="muted" data-i18n="formatPreview">Format preview</span>
-              <code id="preview-type-tag" class="type-tag">🎨 Design｜</code>
-              <span id="preview-sample-text">Refactor session title workbench</span>
-              <span id="preview-byte-budget" class="mono muted">46 / 80 B</span>
+              <div class="preview-header">
+                <span class="preview-label" data-i18n="formatPreview">Format preview</span>
+                <span id="preview-byte-budget" class="mono muted">46 / 80 B</span>
+              </div>
+              <div class="preview-specimen">
+                <code id="preview-type-tag" class="type-tag">🎨 Design｜</code>
+                <span id="preview-sample-text">Refactor session title workbench</span>
+              </div>
+              <div class="preview-meter" aria-hidden="true"><span id="preview-byte-fill" class="preview-meter-fill"></span></div>
             </div>
           </div>
         </section>
       </fieldset>
-      <section class="panel provider" id="provider">
-        <div class="section-top"><h2 data-i18n="backgroundSettings">Background model and reasoning</h2><span class="status" id="provider-summary" data-i18n="providerUnset">Not configured</span></div>
-        <form id="provider-form"><fieldset id="provider-fields" disabled><legend class="sr-only" data-i18n="modelConnection">Model connection</legend>
-          <div class="provider-core">
-            <label><span data-i18n="providerKind">Provider type</span><select name="kind">
-              <option value="" data-i18n="providerNone">None (current assistant or local rules only)</option>
-              <optgroup label="Local CLI tools (auto-detected, no key required)" data-i18n-label="localCli">
-                <option value="agy-cli" data-i18n="agy-cli">Antigravity CLI</option><option value="codex-cli" data-i18n="codex-cli">Codex CLI</option><option value="dsh-cli" data-i18n="dsh-cli">DSH CLI</option>
-              </optgroup>
-              <optgroup label="Model APIs (cloud or local)" data-i18n-label="generalApi">
-                <option value="openai-compatible" data-i18n="openai-compatible">OpenAI-compatible API</option><option value="anthropic-messages" data-i18n="anthropic-messages">Anthropic Messages API</option><option value="google-gemini" data-i18n="google-gemini">Gemini API</option>
-              </optgroup>
-            </select></label>
-            <label id="model-field"><span data-i18n="chooseModel">Model</span><select name="modelChoice"></select></label>
-            <label><span data-i18n="reasoningEffort">Reasoning effort</span><select name="effort"></select></label>
+      <section class="panel provider" id="provider" data-expanded="true">
+        <div class="section-top provider-top">
+          <div class="provider-heading">
+            <h2 data-i18n="backgroundSettings">Background model and reasoning</h2>
+            <span class="status status-subtle" id="provider-summary" data-i18n="providerUnset">Not configured</span>
           </div>
-          <div class="provider-extra">
-            <label id="custom-model-field" hidden><span data-i18n="customModel">Custom model ID</span><input name="model" autocomplete="off" maxlength="200" placeholder="Enter a model ID" data-i18n-placeholder="enterModelId"></label>
-            <label id="vendor-field" hidden><span data-i18n="vendorPreset">Provider preset</span><select name="vendor"></select></label>
-            <label id="base-url" hidden><span data-i18n="baseUrl">API base URL</span><input name="baseUrl" type="url" placeholder="https://provider.example/v1" maxlength="2048" data-i18n-placeholder="baseUrlExample"></label>
-            <div id="key-field" hidden>
-              <label for="provider-api-key" data-i18n="apiKey">API key</label>
-              <div class="key-input">
-                <input id="provider-api-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="16384">
-                <button type="button" id="toggle-key-visibility" aria-label="Show key" aria-controls="provider-api-key" data-i18n-aria="showKey">
-                  <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round">
-                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
-                    <circle cx="12" cy="12" r="2.5"></circle>
-                  </svg>
-                  <span class="btn-label" id="toggle-key-text" data-i18n="show">Show</span>
-                </button>
+          <button type="button" id="toggle-provider-panel" class="disclosure-btn" aria-expanded="true" aria-controls="provider-collapse">
+            <span id="toggle-provider-label" data-i18n="collapseConfig">Collapse</span>
+            <svg class="chevron" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
+        <div id="provider-collapse" class="collapse-shell">
+          <div class="collapse-inner">
+            <form id="provider-form"><fieldset id="provider-fields" disabled><legend class="sr-only" data-i18n="modelConnection">Model connection</legend>
+              <div class="provider-core">
+                <label><span data-i18n="providerKind">Provider type</span><select name="kind">
+                  <option value="" data-i18n="providerNone">None (current assistant or local rules only)</option>
+                  <optgroup label="Local CLI tools (auto-detected, no key required)" data-i18n-label="localCli">
+                    <option value="agy-cli" data-i18n="agy-cli">Antigravity CLI</option><option value="codex-cli" data-i18n="codex-cli">Codex CLI</option><option value="dsh-cli" data-i18n="dsh-cli">DSH CLI</option>
+                  </optgroup>
+                  <optgroup label="Model APIs (cloud or local)" data-i18n-label="generalApi">
+                    <option value="openai-compatible" data-i18n="openai-compatible">OpenAI-compatible API</option><option value="anthropic-messages" data-i18n="anthropic-messages">Anthropic Messages API</option><option value="google-gemini" data-i18n="google-gemini">Gemini API</option>
+                  </optgroup>
+                </select></label>
+                <label id="model-field"><span data-i18n="chooseModel">Model</span><select name="modelChoice"></select></label>
+                <label><span data-i18n="reasoningEffort">Reasoning effort</span><select name="effort"></select></label>
               </div>
-            </div>
-            <div id="provider-advanced-toggle-row" hidden>
-              <button type="button" id="toggle-provider-advanced" class="ghost-link" aria-expanded="false" aria-controls="advanced" data-i18n="providerAdvanced">Advanced (environment variable)</button>
-            </div>
-            <label id="advanced" hidden><span data-i18n="keyEnv">API key environment variable</span><input name="apiKeyEnv" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY" data-i18n-placeholder="keyEnvExample"></label>
+              <div class="provider-extra">
+                <label id="custom-model-field" hidden><span data-i18n="customModel">Custom model ID</span><input name="model" autocomplete="off" maxlength="200" placeholder="Enter a model ID" data-i18n-placeholder="enterModelId"></label>
+                <label id="vendor-field" hidden><span data-i18n="vendorPreset">Provider preset</span><select name="vendor"></select></label>
+                <label id="base-url" hidden><span data-i18n="baseUrl">API base URL</span><input name="baseUrl" type="url" placeholder="https://provider.example/v1" maxlength="2048" data-i18n-placeholder="baseUrlExample"></label>
+                <div id="key-field" hidden>
+                  <label for="provider-api-key" data-i18n="apiKey">API key</label>
+                  <div class="key-input">
+                    <input id="provider-api-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="16384">
+                    <button type="button" id="toggle-key-visibility" aria-label="Show key" aria-controls="provider-api-key" data-i18n-aria="showKey">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round">
+                        <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
+                        <circle cx="12" cy="12" r="2.5"></circle>
+                      </svg>
+                      <span class="btn-label" id="toggle-key-text" data-i18n="show">Show</span>
+                    </button>
+                  </div>
+                </div>
+                <div id="provider-advanced-toggle-row" hidden>
+                  <button type="button" id="toggle-provider-advanced" class="ghost-link" aria-expanded="false" aria-controls="advanced">
+                    <svg class="chevron" aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+                    <span data-i18n="providerAdvanced">Advanced (environment variable)</span>
+                  </button>
+                </div>
+                <label id="advanced" hidden><span data-i18n="keyEnv">API key environment variable</span><input name="apiKeyEnv" autocomplete="off" spellcheck="false" placeholder="OPENAI_API_KEY" data-i18n-placeholder="keyEnvExample"></label>
+              </div>
+              <p class="muted helper" id="provider-hint"><span data-i18n="providerHint">These settings are used for background naming and model-assisted history cleanup.</span> <span id="key-status" hidden></span></p>
+              <div class="actions provider-actions"><button type="button" id="test-provider" data-i18n="testProvider">Test connection</button><button type="submit" class="primary" data-i18n="saveProvider">Save model settings</button><button type="button" id="save-and-enable" hidden data-i18n="saveEnable">Save and switch to a separate model</button><span class="spacer"></span><button type="button" id="refresh-models" hidden data-i18n="refreshModels">Refresh models</button><button type="button" id="fetch-api-models" hidden data-i18n="fetchModels">Fetch models</button><button type="button" id="clear-key" hidden data-i18n="clearKey">Clear saved key</button></div>
+              <div class="test-result-region" role="status" aria-live="polite" aria-atomic="true">
+                <p id="test-result" class="muted" hidden></p>
+              </div>
+            </fieldset></form>
           </div>
-          <p class="muted helper" id="provider-hint"><span data-i18n="providerHint">These settings are used for background naming and model-assisted history cleanup.</span> <span id="key-status" hidden></span></p>
-          <div class="actions provider-actions"><button type="button" id="test-provider" data-i18n="testProvider">Test connection</button><button type="submit" class="primary" data-i18n="saveProvider">Save model settings</button><button type="button" id="save-and-enable" hidden data-i18n="saveEnable">Save and switch to a separate model</button><span class="spacer"></span><button type="button" id="refresh-models" hidden data-i18n="refreshModels">Refresh models</button><button type="button" id="fetch-api-models" hidden data-i18n="fetchModels">Fetch models</button><button type="button" id="clear-key" hidden data-i18n="clearKey">Clear saved key</button></div>
-          <div class="test-result-region" role="status" aria-live="polite" aria-atomic="true">
-            <p id="test-result" class="muted" hidden></p>
-          </div>
-        </fieldset></form>
+        </div>
       </section>
     </section>
-    <section class="panel" id="history" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <div class="section-top"><div><h2 id="history-heading" tabindex="-1" data-i18n="historyTab">History Cleanup</h2><p class="muted" id="history-meta" data-i18n="historyLoading">Loading recent conversations…</p></div></div>
-      <ol class="step-strip" aria-label="Cleanup steps" role="list" data-i18n-aria="steps">
-        <li><span class="step-num" aria-hidden="true">1</span><span data-i18n="stepGenerate">Choose a scope and generate suggestions</span></li>
-        <li><span class="step-num" aria-hidden="true">2</span><span data-i18n="stepReview">Review and edit</span></li>
-        <li><span class="step-num" aria-hidden="true">3</span><span data-i18n="stepApply">Apply selected titles</span></li>
+    <section class="panel history-panel" id="history" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="section-top history-top">
+        <div>
+          <h2 id="history-heading" tabindex="-1" data-i18n="historyTab">History Cleanup</h2>
+          <p class="muted" id="history-meta" data-i18n="historyLoading">Loading recent conversations…</p>
+        </div>
+      </div>
+      <ol class="step-strip" id="step-strip" data-step="1" aria-label="Cleanup steps" role="list" data-i18n-aria="steps">
+        <li data-step-index="1"><span class="step-num" aria-hidden="true">1</span><span data-i18n="stepGenerate">Choose a scope and generate suggestions</span></li>
+        <li data-step-index="2"><span class="step-num" aria-hidden="true">2</span><span data-i18n="stepReview">Review and edit</span></li>
+        <li data-step-index="3"><span class="step-num" aria-hidden="true">3</span><span data-i18n="stepApply">Apply selected titles</span></li>
       </ol>
       <p class="notice" id="history-disabled" hidden data-i18n="enableForHistory">Enable the plugin at the top to organize history.</p>
       <fieldset id="history-options" disabled><legend class="sr-only" data-i18n="previewOptions">Preview options</legend>
-        <div class="actions"><label class="inline"><span data-i18n="scope">Scope</span> <select id="filter"><option value="unformatted" data-i18n="unformatted">Unformatted only</option><option value="all" data-i18n="allUnlocked">All unlocked</option><option value="locked" data-i18n="locked">Locked</option></select></label><label class="inline"><input id="model-preview" type="checkbox" switch> <span data-i18n="withModel">Use a model</span></label><button id="preview" class="primary" type="button" data-i18n="generate">Generate suggestions</button></div>
+        <div class="actions history-toolbar">
+          <label class="inline scope-field"><span data-i18n="scope">Scope</span> <select id="filter"><option value="unformatted" data-i18n="unformatted">Unformatted only</option><option value="all" data-i18n="allUnlocked">All unlocked</option><option value="locked" data-i18n="locked">Locked</option></select></label>
+          <label class="inline toggle-chip"><span data-i18n="withModel">Use a model</span> <input id="model-preview" type="checkbox" switch></label>
+          <button id="preview" class="primary" type="button" data-i18n="generate">Generate suggestions</button>
+        </div>
       </fieldset>
       <div class="table-region" role="region" tabindex="0" aria-label="Current and proposed titles" data-i18n-aria="titleTable"><table>
         <thead><tr><th scope="col"><input type="checkbox" id="select-all" aria-label="Select or deselect all rows on this page" data-i18n-aria="togglePage"><span class="narrow-select-label" aria-hidden="true" data-i18n="selectPage">Select this page</span></th><th scope="col" data-i18n="titleColumns">Current and proposed titles</th><th scope="col" data-i18n="stateColumn">Status</th><th scope="col" data-i18n="actionsColumn">Actions</th></tr></thead>
@@ -148,6 +190,180 @@
       </table></div>
       <div class="actions footer"><button type="button" id="apply" class="primary" disabled data-i18n="applyInitial">Apply selected (0)</button><button type="button" id="undo" disabled data-i18n="undo">Undo last batch</button><button id="refresh" type="button" data-i18n="refreshHistory">Refresh list</button><small id="batch" class="muted"></small></div>
       <ul id="item-results" class="results" hidden></ul>
+    </section>
+    <section id="monitor" class="monitor-view" role="tabpanel" aria-labelledby="tab-monitor" hidden>
+      <p class="notice" id="monitor-disabled-notice" hidden data-i18n="monitorDisabled">Enable Context &amp; Usage Monitor in Policy &amp; Switches to view live telemetry.</p>
+      <div id="monitor-content" class="monitor-stack">
+        <!-- 1. Real-time Account Quota (independent of 24H/7D/30D) -->
+        <section class="panel monitor-quota-panel" id="monitor-quota-panel">
+          <div class="section-top monitor-card-head">
+            <div class="monitor-title-row">
+              <h2 data-i18n="quotaHeading">Account Quota</h2>
+              <span class="status status-live" data-tone="good" data-i18n="quotaLiveBadge">Live</span>
+            </div>
+            <div class="actions monitor-bar-right">
+              <small id="monitor-updated" class="muted num"></small>
+              <button type="button" id="monitor-refresh" class="monitor-refresh-btn">
+                <svg class="refresh-icon" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72"/><path d="M13.5 2.75v2.75h-2.75"/></svg>
+                <span data-i18n="monitorRefresh">Refresh</span>
+              </button>
+            </div>
+          </div>
+          <p id="quota-status-note" class="muted quota-note" hidden></p>
+          <div id="quota-grid" class="quota-grid"></div>
+        </section>
+
+        <!-- 2. Unified Usage Overview (strictly scoped to 24H / 7D / 30D) -->
+        <section class="panel monitor-overview-panel" id="monitor-overview-panel">
+          <div class="section-top monitor-card-head">
+            <div class="monitor-heading-stack">
+              <h2 data-i18n="overviewHeading">Usage Overview</h2>
+              <small id="overview-scope-meta" class="muted num"></small>
+            </div>
+            <div class="overview-controls">
+              <div class="range-group unit-group" id="monitor-unit" role="group" aria-label="Display unit" data-i18n-aria="monitorUnit">
+                <button type="button" class="range-btn unit-btn" data-unit="intl" aria-pressed="true" data-i18n="unitIntl">M/B</button>
+                <button type="button" class="range-btn unit-btn" data-unit="zh" aria-pressed="false" data-i18n="unitZh">万/亿</button>
+                <button type="button" class="range-btn unit-btn" data-unit="usd" aria-pressed="false" data-i18n="unitUsd">$</button>
+                <button type="button" class="range-btn unit-btn" data-unit="cny" aria-pressed="false" data-i18n="unitCny">¥</button>
+              </div>
+              <div class="range-group" id="monitor-range" role="group" aria-label="Telemetry window" data-i18n-aria="monitorRange">
+                <button type="button" class="range-btn" data-window="24h" aria-pressed="false" data-i18n="range24h">24H</button>
+                <button type="button" class="range-btn" data-window="7d" aria-pressed="true" data-i18n="range7d">7D</button>
+                <button type="button" class="range-btn" data-window="30d" aria-pressed="false" data-i18n="range30d">30D</button>
+              </div>
+            </div>
+          </div>
+          <div id="overview-empty" class="monitor-empty muted" hidden data-i18n="monitorEmpty">No local session telemetry recorded in this window.</div>
+          <div id="overview-body" class="overview-body">
+            <div class="kpi-grid" id="monitor-kpis">
+              <div class="kpi-tile">
+                <span class="kpi-label" data-i18n="kpiRequests">Requests</span>
+                <strong class="kpi-value num" id="kpi-requests">0</strong>
+                <small class="muted num" id="kpi-requests-sub"></small>
+              </div>
+              <div class="kpi-tile">
+                <span class="kpi-label" id="kpi-tokens-label" data-i18n="kpiTokens">Total Tokens</span>
+                <strong class="kpi-value num" id="kpi-tokens">0</strong>
+                <small class="muted num" id="kpi-tokens-sub"></small>
+              </div>
+              <div class="kpi-tile">
+                <span class="kpi-label" data-i18n="kpiCacheHit">Cache Hit</span>
+                <strong class="kpi-value num" id="kpi-cache">0%</strong>
+                <small class="muted num" id="kpi-cache-sub"></small>
+              </div>
+              <div class="kpi-tile">
+                <span class="kpi-label" data-i18n="kpiSpeed">Avg Speed</span>
+                <strong class="kpi-value num" id="kpi-speed">—</strong>
+                <small class="muted num" id="kpi-speed-sub"></small>
+              </div>
+            </div>
+            <div class="overview-split">
+              <div class="overview-subpanel">
+                <div class="subpanel-header">
+                  <h3 data-i18n="activityHeading">Activity Rhythm</h3>
+                  <small id="activity-readout" class="muted num"></small>
+                </div>
+                <div id="activity-chart" class="activity-chart"></div>
+              </div>
+              <div class="overview-subpanel">
+                <div class="subpanel-header">
+                  <h3 data-i18n="modelsHeading">Model Breakdown</h3>
+                </div>
+                <div id="model-share-bar" class="storage-bar model-bar" aria-hidden="true"></div>
+                <ul id="model-list" class="model-list"></ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Single-Session Workbench (Detail + Integrated Quick-Switch Shelf) -->
+        <section class="panel monitor-context-panel" id="monitor-context-panel" data-health="fresh">
+          <div class="section-top context-top">
+            <div class="context-title-wrap">
+              <h2 id="context-heading" tabindex="-1" data-i18n="contextHeading">Session Inspector</h2>
+              <span id="context-health-badge" class="status" data-tone="good" hidden></span>
+            </div>
+            <label class="context-session-picker">
+              <span class="sr-only" data-i18n="inspectSession">Inspect session</span>
+              <select id="monitor-session-select" aria-label="Inspect session" data-i18n-aria="inspectSession"></select>
+            </label>
+          </div>
+          <div id="context-empty" class="monitor-empty muted" hidden data-i18n="monitorEmpty">No local session telemetry recorded in this window.</div>
+          <div id="context-body" class="context-body">
+            <div class="session-identity-bar" id="session-identity-bar">
+              <span class="session-identity-label" data-i18n="inspectingLabel">Inspecting</span>
+              <strong id="context-session-title" class="session-identity-title"></strong>
+              <span id="context-session-model" class="session-model-chip num"></span>
+            </div>
+            <div class="context-hero-grid">
+              <div class="context-hero-main">
+                <div class="context-headline">
+                  <span id="context-used-big" class="hero-metric num">0</span>
+                  <span id="context-window-meta" class="muted num">/ 1.0M</span>
+                  <span id="context-percent-pill" class="context-pct num">0%</span>
+                </div>
+                <small id="context-steps-meta" class="muted num"></small>
+              </div>
+              <div class="speed-gauge-card" id="speed-gauge-card">
+                <div class="speed-dial-wrap" aria-hidden="true">
+                  <svg class="speed-dial-svg" viewBox="0 0 64 52" width="56" height="46">
+                    <path class="speed-track" d="M 10 42 A 24 24 0 1 1 54 42" fill="none" stroke-width="5.5" stroke-linecap="round"/>
+                    <path id="speed-arc" class="speed-arc" d="M 10 42 A 24 24 0 1 1 54 42" fill="none" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="102" stroke-dashoffset="102"/>
+                    <g id="speed-needle" transform="rotate(-118 32 34)">
+                      <line x1="32" y1="34" x2="32" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                      <circle cx="32" cy="34" r="3" fill="currentColor"/>
+                    </g>
+                  </svg>
+                </div>
+                <div class="speed-readout">
+                  <div class="speed-primary">
+                    <strong id="speed-latest-val" class="speed-num num">—</strong>
+                    <span class="speed-unit">tok/s</span>
+                  </div>
+                  <small id="speed-meta" class="muted num" data-i18n="speedUnavailable">Awaiting timed turn</small>
+                </div>
+              </div>
+            </div>
+            <div class="storage-bar" id="context-storage-bar" aria-hidden="true">
+              <span id="bar-cached" class="seg seg-cached"></span>
+              <span id="bar-fresh" class="seg seg-fresh"></span>
+            </div>
+            <div class="storage-legend" id="context-legend">
+              <span class="legend-item"><i class="dot dot-cached"></i><span data-i18n="legendCached">Cached</span> <strong id="leg-cached" class="num">0</strong></span>
+              <span class="legend-item"><i class="dot dot-fresh"></i><span data-i18n="legendFresh">Fresh</span> <strong id="leg-fresh" class="num">0</strong></span>
+              <span class="legend-item"><i class="dot dot-output"></i><span data-i18n="legendOutput">Last out</span> <strong id="leg-output" class="num">0</strong></span>
+              <span class="legend-item legend-free"><i class="dot dot-free"></i><span data-i18n="legendFree">Free</span> <strong id="leg-free" class="num">0</strong></span>
+            </div>
+            <div class="sparkline-card">
+              <div class="sparkline-header">
+                <div class="sparkline-title-row">
+                  <span class="sparkline-title" data-i18n="sparklineTitle">Turn Trajectory</span>
+                  <div class="chart-mode-toggle" id="chart-mode-toggle" role="group">
+                    <button type="button" class="chart-mode-btn" data-chart-mode="context" aria-pressed="true" data-i18n="chartModeContext">Context</button>
+                    <button type="button" class="chart-mode-btn" data-chart-mode="speed" aria-pressed="false" data-i18n="chartModeSpeed">Speed</button>
+                  </div>
+                </div>
+                <div class="sparkline-legend">
+                  <span class="legend-item"><i class="dot dot-primary-line"></i><span id="spark-legend-primary" data-i18n="chartLegendCtx">Context</span></span>
+                  <span class="legend-item"><i class="dot-dash"></i><span data-i18n="chartLegendCache">Cache %</span></span>
+                </div>
+              </div>
+              <div class="sparkline-readout-row">
+                <span id="sparkline-readout" class="muted num" data-i18n="sparklineHoverHint">Hover or use arrows to inspect</span>
+              </div>
+              <div id="sparkline-mount" class="sparkline-mount"></div>
+            </div>
+          </div>
+          <div class="session-shelf" id="session-shelf">
+            <div class="subpanel-header">
+              <h3 id="top-sessions-heading" data-i18n="topSessionsHeading">Heaviest Context Sessions</h3>
+              <small class="muted" data-i18n="topSessionsHint">Click to inspect above</small>
+            </div>
+            <ul id="top-sessions-list" class="top-sessions-list"></ul>
+          </div>
+        </section>
+      </div>
     </section>
   </main>
   <script>{{SCRIPT}}</script>

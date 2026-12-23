@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="80" alt="Session Title logo"><br></p>
 <h1 align="center">Session Title</h1>
-<p align="center">Name Antigravity conversations without extra configuration. Manual edits are protected.<br>Preview, apply, and undo changes to conversation history.</p>
+<p align="center">Name Antigravity conversations automatically, protect manual edits, and clean up history with undo.<br>Built-in live account quota rings, session context window, generation speed (<code>tok/s</code>), and token/cost analytics.</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center">
   <a href="https://github.com/Daytimeflow/agy-session-title/releases"><img src="https://img.shields.io/github/v/release/Daytimeflow/agy-session-title?style=flat-square&amp;label=Release" alt="Release"></a>
@@ -11,7 +11,7 @@
 
 [![Mentioned in Awesome Antigravity Plugins](https://img.shields.io/badge/Awesome-Antigravity%20Plugins-6366f1?style=flat-square&logo=google&logoColor=white)](https://github.com/biTQ-m/awesome-antigravity-plugins)
 
-<p align="center"><a href="#what-problem-does-it-solve">The problem</a> · <a href="#installation">Installation</a> · <a href="#naming-modes-and-features">Features</a> · <a href="#who-is-it-for">Who it's for</a> · <a href="#faq">FAQ</a> · <a href="#-about">About</a></p>
+<p align="center"><a href="#what-problem-does-it-solve">The problem</a> · <a href="#installation">Installation</a> · <a href="#context--usage-monitor">Monitor</a> · <a href="#naming-modes-and-features">Features</a> · <a href="#who-is-it-for">Who it's for</a> · <a href="#faq">FAQ</a> · <a href="#-about">About</a></p>
 <p align="center"><img src="assets/hero-promo.png" alt="Session Title before and after automatic naming" width="100%"></p>
 
 ## What problem does it solve?
@@ -23,6 +23,7 @@ After a few days of coding in Antigravity, a long list of conversations can be h
 - **Manual edits are protected**: a detected manual change to a tracked title locks it. You can step back through up to five previous titles per conversation.
 - **Bilingual English and Simplified Chinese panel**. The panel follows your host language by default, and you can switch languages from the top bar without changing the title language.
 - **Organize history in batches**: preview and select suggestions before applying them, then undo the most recent batch if needed.
+- **Built-in Context & Usage Monitor (toggleable)**: inspect live 5-hour / weekly account quota rings, 24H / 7D / 30D token usage and reference API cost (`M/B`, `万/亿`, `USD`, `CNY`), active session context pressure, and real generation speed (`tok/s`) — 100% local and read-only, with zero binary patching or host injection.
 
 ## Installation
 
@@ -30,7 +31,7 @@ Session Title supports **Windows 10/11, macOS, and Linux**. Install **Node.js 22
 
 ### Option A: Release archive (recommended)
 
-Download `agy-session-title-v0.4.0.zip` or `agy-session-title-v0.4.0.tar.gz` and its matching `.sha256` from [v0.4.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.4.0). Verify and extract the archive, then run from the extracted directory:
+Download `agy-session-title-v0.5.0.zip` or `agy-session-title-v0.5.0.tar.gz` and its matching `.sha256` from [v0.5.0 Releases](https://github.com/Daytimeflow/agy-session-title/releases/tag/v0.5.0). Verify and extract the archive, then run from the extracted directory:
 
 ```sh
 ./scripts/install.sh
@@ -109,10 +110,20 @@ npm run build
 npm test
 agy plugin validate . --strict
 npm run package:release
-agy plugin validate release/agy-session-title-v0.4.0.zip --strict
+agy plugin validate release/agy-session-title-v0.5.0.zip --strict
 ```
 
 </details>
+
+## Context & Usage Monitor
+
+Open the **Context & Usage** tab in the panel (can be toggled on or off anytime via **Policy & Switches → Context & usage monitor**). It is organized into three clear layers:
+
+1. **Account Quota (Live)**: concentric dual-ring gauges (`7D` weekly outer ring + `5H` inner ring) with pacing indicators and reset countdowns read from `agy usage --json`.
+2. **Usage Overview (`24H` / `7D` / `30D`)**: switch time windows and display units (`M/B`, Chinese `万/亿`, reference `USD`, or reference `CNY`) to view requests, total tokens or estimated public-API value (plus prompt-cache savings), peak-highlighted activity rhythm, and per-model breakdown.
+3. **Session Inspector**: inspect any recent session's context window breakdown (`Cached` + `Fresh` + `Last out` + `Free`), generation speed (`tok/s`) dial, interactive turn-by-turn trajectory (`Context` or `Speed` overlaid with `Cache %`), and switch directly from the heaviest-context sessions shelf below.
+
+<p align="center"><img src="assets/monitor-panel.png" alt="Session Title Context and Usage Monitor panel showing live quota rings, usage overview, and session inspector" width="92%"></p>
 
 ## Naming modes and features
 
@@ -127,6 +138,7 @@ agy plugin validate release/agy-session-title-v0.4.0.zip --strict
 | `dynamicRetitle` | Off | Reassesses a tracked title when the topic materially changes. |
 | `dynamicHistoryRetitle` | Off | Allows automatic naming or renaming of resumed older conversations and further retitling of tracked history. Manual history preview is independent of this setting but still requires `enabled`. |
 | `lockUserEditedTitle` | On | Locks a tracked title when a manual replacement is detected. |
+| `monitorEnabled` | On | Shows or hides the Context & Usage Monitor tab; when off, telemetry scanning and `agy usage` checks are skipped completely. |
 | `locale` | `auto` | Uses Chinese labels for Chinese or Japanese messages and English labels for English or Russian messages; `zh` / `en` override the label. The theme follows the message language. |
 | `maxBytes` | `80` | Maximum UTF-8 bytes for the entire title; accepts 24–80. |
 
@@ -156,6 +168,8 @@ First-title generation sends the first human message, truncated to 4096 UTF-8 by
 
 The **Connect to edit titles** button appears only in conversation views where the host supports sending messages. If you opened the standalone global panel from the Plugins menu, send a message in an active conversation to trigger renewal, or run `node bin/agy-title-cli.mjs --cache-ls` in that session. The panel rechecks automatically, and **Recheck** checks on demand. If LS is unavailable but the local `conversation_summaries.db` is readable, the panel may still show a read-only snapshot. Missing, inaccessible, incompatible, and unreadable indexes are reported separately. The index uses Node's built-in read-only SQLite API. Use the latest Node 22 patch release for built-in SQLite. Older Node 22 releases that cannot load `node:sqlite` fall back to an installed `sqlite3` executable. Writing and restoring still require a connection.
 
+The optional **Context & Usage Monitor** only reads local transcript logs under `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` (rejecting symlinks via per-segment `lstat` + `O_NOFOLLOW`, capping files at 15 MiB and scans at 80 sessions) and runs `agy usage --json` locally with a 45-second cache. It never patches Antigravity binaries, never uses remote debugging ports, and sends no telemetry data externally. USD / CNY figures are local estimates based on reference public API pricing per model family, not your actual subscription bill.
+
 </details>
 
 ## Who is it for?
@@ -177,6 +191,10 @@ The **Connect to edit titles** button appears only in conversation views where t
 **What if the panel is disconnected?** Use **Connect to edit titles** in a conversation view that supports sending messages. From the standalone Plugins panel, return to an active conversation and send a message or run `node bin/agy-title-cli.mjs --cache-ls` there.
 
 **Does uninstall delete conversations and settings?** By default it removes the plugin and keeps settings, rollback records, and cached credentials. `--purge-data` / `-PurgeData` removes the standard plugin data directories listed above, not the Antigravity conversation database.
+
+**Are the USD / CNY cost figures my actual bill?** No. They are local reference estimates calculated from each model family's public API rates (`fresh input`, `cache read`, and `output`) to help visualize usage and prompt-cache savings. Antigravity subscription billing is governed by your plan and account quota.
+
+**Can I turn off the Context & Usage Monitor?** Yes. Toggle **Context & usage monitor** off in **Policy & Switches**; the tab hides immediately and no local transcript scan or `agy usage` command runs.
 
 **Where can I report a problem?** Open an [issue](https://github.com/Daytimeflow/agy-session-title/issues) with your OS, Node version, and sanitized error details. Do not upload keys or bridge caches.
 

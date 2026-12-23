@@ -19834,6 +19834,7 @@ var settingsPatch = external_exports.strictObject({
   dynamicRetitle: external_exports.boolean(),
   dynamicHistoryRetitle: external_exports.boolean(),
   lockUserEditedTitle: external_exports.boolean(),
+  monitorEnabled: external_exports.boolean(),
   locale: external_exports.enum(["auto", "zh", "en"]),
   maxBytes: external_exports.number().int().min(24).max(80),
   backgroundProvider: providerSchema.nullable()
@@ -19845,6 +19846,7 @@ var DEFAULT_SETTINGS = Object.freeze({
   dynamicRetitle: false,
   dynamicHistoryRetitle: false,
   lockUserEditedTitle: true,
+  monitorEnabled: true,
   locale: "auto",
   maxBytes: 80,
   backgroundProvider: null

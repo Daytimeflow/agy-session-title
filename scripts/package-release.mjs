@@ -16,7 +16,7 @@ for (const bundle of ['app.html', 'cli.mjs', 'hook.mjs', 'server.mjs', 'worker.m
 }
 const files = [
   'dist', 'plugin.json', 'hooks.json', 'mcp_config.json', 'bin', 'assets/logo.svg',
-  'assets/hero-promo-zh.png', 'assets/hero-promo.png', 'rules', 'skills',
+  'assets/hero-promo-zh.png', 'assets/hero-promo.png', 'assets/monitor-panel.png', 'assets/monitor-panel-zh.png', 'rules', 'skills',
   'scripts/install.sh', 'scripts/uninstall.sh', 'scripts/install.ps1', 'scripts/uninstall.ps1', 'LICENSE', 'README.md', 'README.zh-CN.md',
   ...['CHANGELOG.md'].filter(path => existsSync(join(root, path))),
 ];
